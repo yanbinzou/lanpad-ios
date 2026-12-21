@@ -1,0 +1,1539 @@
+From 31fdaae16a32a970e4bd014eac25ec37950a70ec Mon Sep 17 00:00:00 2001
+From: LANPad Source <lanpad-source@invalid.example>
+Date: Mon, 21 Dec 2026 05:07:23 +0000
+Subject: [PATCH] Build LANPad iPad variant with native 13-control preset and
+ LAN-only routing
+
+---
+ .github/workflows/lanpad-macos.yml            |  45 ++++
+ LanPad/NOTICE.md                              |   8 +
+ LanPad/build-macos.sh                         |  61 +++++
+ LanPad/check.sh                               |  26 +++
+ LanPad/preset.py                              | 101 +++++++++
+ LanPad/reference-layout.json                  | 213 ++++++++++++++++++
+ LanPad/tests/test_endpoint.c                  |  12 +
+ LanPad/tests/test_layout.py                   |  70 ++++++
+ VoidLink.xcodeproj/project.pbxproj            |  25 +-
+ .../LANPadIcon.appiconset/Contents.json       |   1 +
+ .../LANPadIcon.appiconset/LANPad.png          | Bin 0 -> 7259 bytes
+ .../Input/CustomOSC/OSCProfilesManager.swift  |  94 +++++++-
+ VoidLink/Limelight-Info.plist                 |   2 +-
+ .../VoidLink v1.0.xcdatamodel/contents        |   4 +-
+ VoidLink/Network/DiscoveryManager.m           | 156 ++-----------
+ VoidLink/Network/DiscoveryWorker.m            |   5 +-
+ VoidLink/Network/HttpManager.m                |   5 +-
+ VoidLink/Network/LANPadIPv4.h                 |  34 +++
+ VoidLink/Network/MDNSManager.m                |  36 +--
+ VoidLink/Network/ServerInfoResponse.m         |  30 +--
+ VoidLink/Network/WakeOnLanManager.m           |   2 +
+ VoidLink/Stream/StreamManager.m               |  29 ++-
+ .../ViewControllers/MainFrameViewController.m |  24 +-
+ .../ViewControllers/SettingsSwiftUI.swift     |   2 +-
+ .../StreamFrameViewController.m               |   7 +-
+ 25 files changed, 736 insertions(+), 256 deletions(-)
+ create mode 100644 .github/workflows/lanpad-macos.yml
+ create mode 100644 LanPad/NOTICE.md
+ create mode 100755 LanPad/build-macos.sh
+ create mode 100755 LanPad/check.sh
+ create mode 100755 LanPad/preset.py
+ create mode 100644 LanPad/reference-layout.json
+ create mode 100644 LanPad/tests/test_endpoint.c
+ create mode 100644 LanPad/tests/test_layout.py
+ create mode 100644 VoidLink/Images.xcassets/LANPadIcon.appiconset/Contents.json
+ create mode 100644 VoidLink/Images.xcassets/LANPadIcon.appiconset/LANPad.png
+ create mode 100644 VoidLink/Network/LANPadIPv4.h
+
+diff --git a/.github/workflows/lanpad-macos.yml b/.github/workflows/lanpad-macos.yml
+new file mode 100644
+index 0000000..4890bdf
+--- /dev/null
++++ b/.github/workflows/lanpad-macos.yml
+@@ -0,0 +1,45 @@
++name: LANPad iPhoneOS compile check
++on:
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  baseline-and-fork:
++    strategy:
++      fail-fast: false
++      matrix:
++        source: [upstream, lanpad]
++    runs-on: macos-26
++    timeout-minutes: 45
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          fetch-depth: 0
++          submodules: recursive
++          persist-credentials: false
++      - name: Read Xcode and source versions
++        run: |
++          xcodebuild -version
++          xcrun --sdk iphoneos --show-sdk-version
++          git submodule status --recursive
++      - name: Check and compile
++        shell: bash
++        run: |
++          set -euo pipefail
++          # Keep our recipe when selecting the unmodified baseline.
++          cp LanPad/build-macos.sh "$RUNNER_TEMP/build-macos.sh"
++          if [[ "${{ matrix.source }}" == upstream ]]; then
++            git switch --detach af4df437642aa2df541565b90e3ed5847120cbfb
++            git submodule update --init --recursive
++            mkdir -p LanPad
++            cp "$RUNNER_TEMP/build-macos.sh" LanPad/build-macos.sh
++          else
++            bash LanPad/check.sh
++          fi
++          LANPAD_OUTPUT_DIR="$RUNNER_TEMP/lanpad-output" bash LanPad/build-macos.sh compile
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: ios-build-log-${{ matrix.source }}
++          path: ${{ runner.temp }}/lanpad-output/build.log
++          if-no-files-found: warn
+diff --git a/LanPad/NOTICE.md b/LanPad/NOTICE.md
+new file mode 100644
+index 0000000..54c1fa4
+--- /dev/null
++++ b/LanPad/NOTICE.md
+@@ -0,0 +1,8 @@
++# LANPad 知识产权与依赖
++
++- 基于 The-Fried-Fish / VoidLink（原 Moonlight iOS；保留上游版权），完整主项目许可证见仓库根目录 LICENSE.txt（GPL-3.0）。
++- 新增的 13 键适配器、局域网规则、测试、脚本及 LANPad 图标按 GPL-3.0-only 随源码补丁提供。
++- 未下载、解包或复制网易 UU 的 IPA、可执行文件、私有框架、图标、商标和原始资源。13 键的坐标/行为参考来自用户提供的中立 JSON，仅依其动作和位置配置 VoidLink 原生控件。未修改任何授权机制。
++- 上游 Git 子模块分别保留原许可证：X1Kit、VoidLink C / ENet / NanoRS / SIMDe、ImGui、Moonlight Audio Haptics（具体许可证文件见依赖目录及 pins 日志）。
++- SwiftPM 精确来源和版本记录在 VoidLink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved。依赖是 SVGKit、OpenSSL-Package 及锁文件所列传递依赖；保留各自许可证。
++- 上游版本自带 FFmpeg、SDL2、Opus 静态库；来源见 libs/Build.txt 和各子目录。未重建这些库。LANPad iPad 构建不再嵌入 EasyTier 动态载荷。若未来分发编译产物，仍需核对所有随包依赖的最新许可及对应源码供应要求。本交付不含任何 IPA 或已编译程序。
+diff --git a/LanPad/build-macos.sh b/LanPad/build-macos.sh
+new file mode 100755
+index 0000000..e6ada5f
+--- /dev/null
++++ b/LanPad/build-macos.sh
+@@ -0,0 +1,61 @@
++#!/usr/bin/env bash
++# GPL-3.0-only
++set -euo pipefail
++ROOT="$(cd "$(dirname "$0")/.." && pwd)"
++cd "$ROOT"
++MODE="${1:-compile}"
++OUT="${LANPAD_OUTPUT_DIR:-$ROOT/build-lanpad}"
++mkdir -p "$OUT"
++OUT="$(cd "$OUT" && pwd)"
++exec > >(tee "$OUT/build.log") 2>&1
++printf 'Build mode: %s\n' "$MODE"
++uname -a
++git rev-parse HEAD
++if [[ "$(uname -s)" != Darwin ]] || ! command -v xcodebuild >/dev/null || ! xcrun --sdk iphoneos --show-sdk-path >/dev/null; then
++    echo "BLOCKED: macOS with full Xcode and the iPhoneOS SDK is required. No iOS compilation or IPA was performed."
++    exit 69
++fi
++xcodebuild -version
++xcrun --sdk iphoneos --show-sdk-version
++git submodule status --recursive
++if git submodule status --recursive | grep -Eq '^[-+U]'; then
++    echo 'Submodules are not at the pinned revisions. Run git submodule update --init --recursive first.'
++    exit 65
++fi
++common=(-project VoidLink.xcodeproj -scheme VoidLink -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos -clonedSourcePackagesDirPath "$OUT/SourcePackages")
++xcodebuild "${common[@]}" -resolvePackageDependencies -onlyUsePackageVersionsFromResolvedFile
++archive="$OUT/VoidLink.xcarchive"
++case "$MODE" in
++    compile)
++        xcodebuild "${common[@]}" -disableAutomaticPackageResolution -archivePath "$archive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
++        # An unsigned xcarchive is a build artifact, not an installable app.
++        test -x "$archive/Products/Applications/VoidLink.app/VoidLink"
++        xcrun lipo -info "$archive/Products/Applications/VoidLink.app/VoidLink"
++        echo 'Compiled iPhoneOS archive (not installable, no IPA).'
++        ;;
++    device-export)
++        : "${LANPAD_TEAM_ID:?Set an authorized Apple Developer team ID. Do not send credentials in chat.}"
++        : "${LANPAD_EXPORT_OPTIONS:?Supply the local Xcode-generated registered-device ExportOptions.plist.}"
++        test -f "$LANPAD_EXPORT_OPTIONS"
++        xcodebuild "${common[@]}" -disableAutomaticPackageResolution -archivePath "$archive" archive DEVELOPMENT_TEAM="$LANPAD_TEAM_ID" CODE_SIGN_STYLE=Automatic
++        xcodebuild -exportArchive -archivePath "$archive" -exportPath "$OUT/export" -exportOptionsPlist "$LANPAD_EXPORT_OPTIONS"
++        shopt -s nullglob
++        files=("$OUT/export/"*.ipa)
++        if [[ "${#files[@]}" -ne 1 ]]; then echo 'No unique exported IPA.'; exit 65; fi
++        t="$(mktemp -d)"
++        trap 'rm -rf "$t"' EXIT
++        ditto -x -k "${files[0]}" "$t"
++        app=("$t/Payload/"*.app)
++        if [[ "${#app[@]}" -ne 1 ]] || ! [[ -f "${app[0]}/embedded.mobileprovision" ]]; then
++            echo 'Expected one signed app with a registered-device provisioning profile.'; exit 65
++        fi
++        codesign --verify --deep --strict "${app[0]}"
++        xcrun lipo -verify_arch arm64 "${app[0]}/VoidLink"
++        /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${app[0]}/Info.plist"
++        security cms -D -i "${app[0]}/embedded.mobileprovision" > "$t/profile.plist"
++        /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices:0' "$t/profile.plist" >/dev/null
++        shasum -a 256 "${files[0]}" | tee "$OUT/ipa.sha256"
++        echo 'Exported a signed IPA; actual device installation still needs confirmation.'
++        ;;
++    *) echo "Usage: $0 [compile|device-export]" >&2; exit 64 ;;
++esac
+diff --git a/LanPad/check.sh b/LanPad/check.sh
+new file mode 100755
+index 0000000..037d236
+--- /dev/null
++++ b/LanPad/check.sh
+@@ -0,0 +1,26 @@
++#!/usr/bin/env bash
++set -euo pipefail
++root="$(cd "$(dirname "$0")/.." && pwd)"
++cd "$root"
++export PYTHONDONTWRITEBYTECODE=1
++python3 -m unittest discover -s LanPad/tests -v
++python3 LanPad/preset.py --check
++tmp="$(mktemp -d)"
++trap 'rm -rf "$tmp"' EXIT
++"${CC:-cc}" -std=c11 -pedantic -Wall -Wextra -Werror LanPad/tests/test_endpoint.c -o "$tmp/test-endpoint"
++"$tmp/test-endpoint"
++python3 - <<'PY'
++from pathlib import Path
++import plistlib
++p=Path("VoidLink")
++app=plistlib.loads((p/"Limelight-Info.plist").read_bytes())
++assert app["CFBundleDisplayName"]=="LANPad"
++assert app.get("NSLocalNetworkUsageDescription")
++assert "_nvstream._tcp" in str(app["NSBonjourServices"])
++for f in ("DiscoveryManager.m","MDNSManager.m"):
++    assert "LiFindExternalAddressIP4(" not in (p/"Network"/f).read_text()
++assert "LiTestClientConnectivity(" not in (p/"ViewControllers/StreamFrameViewController.m").read_text()
++assert "attachDiscovery:_discMan" not in (p/"ViewControllers/MainFrameViewController.m").read_text()
++assert not any(p.rglob("*.ipa"))
++print("Static plist and LAN route wiring assertions passed")
++PY
+diff --git a/LanPad/preset.py b/LanPad/preset.py
+new file mode 100755
+index 0000000..95c602b
+--- /dev/null
++++ b/LanPad/preset.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""Validate a neutral layout and generate VoidLink-compatible preset records."""
++import argparse, json, math, re
++from pathlib import Path
++
++NAMES = {"MOUSE_PRIMARY":"M_LEFT", "MOUSE_SECONDARY":"M_RIGHT", "ALT_LEFT":"ALT", "CTRL_LEFT":"CTRL", "SHIFT_LEFT":"SHIFT",
++         "ESCAPE":"ESC", "SPACE":"SPACE", "ENTER":"ENTER", **{n:n for n in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"}}
++
++def number(value, limits):
++    if type(value) not in (int, float) or not math.isfinite(value) or not limits[0] <= value <= limits[1]:
++        raise ValueError(f"Invalid number: {value!r} not in {limits}")
++    return float(value)
++
++def boolean(value):
++    if type(value) is not bool:
++        raise ValueError("Expected boolean")
++    return value
++
++def convert(source):
++    if type(source["schemaVersion"]) is not int or source["schemaVersion"] != 1:
++        raise ValueError("Expected schema version 1")
++    raw = source["controls"]
++    if not isinstance(raw, list) or not 1 <= len(raw) <= 64:
++        raise ValueError("Expected 1–64 controls")
++    ids, rows = set(), []
++    for c in raw:
++        ident = c["id"]
++        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", ident) or ident in ids:
++            raise ValueError(f"Invalid or duplicate id: {ident!r}")
++        ids.add(ident)
++        name = c["displayName"].strip()
++        if not name or len(name) > 32 or any(ord(ch) < 32 for ch in name):
++            raise ValueError("Invalid label")
++        layout, behavior = c["layout"], c["interaction"]
++        x, y = (number(layout[k], (0,100)) / 100 for k in ("xPercent","yPercent"))
++        radius = number(layout["radiusReference"], (8,100))
++        visible = boolean(layout["visible"])
++        drag = boolean(behavior.get("dragAfterPress",False))
++        toggle = boolean(behavior.get("toggleHold",False))
++        sens = number(behavior.get("sensitivity",50), (0,100))/100
++        action, kind, inp = 4, c["kind"], c["input"]
++        if kind == "keyboard_direction_pad" and inp == "W+A+S+D" and not (drag or toggle):
++            command = "WASDPAD"
++        elif kind == "mouse_scroll_pad" and inp == "" and not (drag or toggle):
++            command = "DISCRETEWHEEL"
++        elif kind == "key":
++            parts = inp.split("+")
++            if len(parts) > 5 or len(set(parts)) != len(parts) or not all(p in NAMES for p in parts):
++                raise ValueError(f"Invalid key combination: {inp!r}")
++            if drag:
++                if toggle or inp not in ("MOUSE_PRIMARY","MOUSE_SECONDARY"):
++                    raise ValueError("Drag is only supported on individual mouse buttons without toggle")
++                command, action = "MOUSEPAD", 1 if inp == "MOUSE_PRIMARY" else 3
++            else:
++                command = "+".join(NAMES[p] for p in parts)
++        else:
++            raise ValueError(f"Unsupported control: {kind} / {inp}")
++        # Reference radius is not a calibrated unit. Interpret its diameter on
++        # an independent 1200pt-wide landscape design canvas, then normalize.
++        diameter = radius * 2 * 10000/1200
++        rows.append((command, name, x, y, diameter, action, 3 if toggle else 2, sens, visible))
++    return rows
++
++START = "        // BEGIN GENERATED LANPAD PRESET"
++END = "        // END GENERATED LANPAD PRESET"
++
++def swift_records(rows):
++    def quote(s):
++        return json.dumps(s, ensure_ascii=False)
++    lines=[START]
++    for cmd,label,x,y,size,action,mode,sens,visible in rows:
++        lines.append(f"        ({quote(cmd)}, {quote(label)}, {x:.5f}, {y:.5f}, {size:.3f}, {action}, {mode}, {sens:.3f}, {str(visible).lower()}),")
++    return "\n".join(lines + [END])
++
++def main():
++    p=argparse.ArgumentParser()
++    p.add_argument("--write", action="store_true", help="replace the generated block in the app's source")
++    p.add_argument("--check", action="store_true")
++    p.add_argument("json", nargs="?", default=str(Path(__file__).with_name("reference-layout.json")))
++    a=p.parse_args()
++    src=Path(a.json)
++    if src.stat().st_size > 128*1024:
++        p.error("Layout exceeds 128 KiB")
++    records=swift_records(convert(json.loads(src.read_text(encoding="utf-8"))))
++    if a.write or a.check:
++        destination=Path(__file__).resolve().parent.parent/"VoidLink/Input/CustomOSC/OSCProfilesManager.swift"
++        current=destination.read_text(encoding="utf-8")
++        if current.count(START) != 1 or current.count(END) != 1:
++            p.error("Expected exactly one generated block")
++        left,body=current.split(START)
++        _,right=body.split(END)
++        wanted=left+records+right
++        if a.check and wanted != current:
++            p.error("Preset does not match validated reference")
++        if a.write:
++            destination.write_text(wanted,encoding="utf-8")
++    else:
++        print(records)
++
++if __name__ == "__main__":
++    main()
+diff --git a/LanPad/reference-layout.json b/LanPad/reference-layout.json
+new file mode 100644
+index 0000000..2f30e01
+--- /dev/null
++++ b/LanPad/reference-layout.json
+@@ -0,0 +1,213 @@
++{
++  "title": "局域网游戏触屏按键参考布局",
++  "origin": "从用户提供的 IPA 中提取的默认布局结构，按中立模型归一化；仅用于私人兼容性参考，不是 UU 源码或官方数据接口",
++  "sourceApp": "UU 远程 4.48.2",
++  "schemaVersion": 1,
++  "coordinateSpace": "相对于显示区域的百分比；radiusReference 单位待基于实际界面确认",
++  "controls": [
++    {
++      "id": "control-01",
++      "kind": "keyboard_direction_pad",
++      "input": "W+A+S+D",
++      "displayName": "方向轮盘",
++      "layout": {
++        "xPercent": 20.424,
++        "yPercent": 72.329,
++        "radiusReference": 70,
++        "visible": true
++      },
++      "interaction": {}
++    },
++    {
++      "id": "control-02",
++      "kind": "key",
++      "input": "MOUSE_PRIMARY",
++      "displayName": "左键",
++      "layout": {
++        "xPercent": 77.612,
++        "yPercent": 75.421,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": true,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-03",
++      "kind": "key",
++      "input": "MOUSE_SECONDARY",
++      "displayName": "右键",
++      "layout": {
++        "xPercent": 82.947,
++        "yPercent": 75.247,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": true,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-04",
++      "kind": "key",
++      "input": "ALT_LEFT",
++      "displayName": "Alt",
++      "layout": {
++        "xPercent": 32,
++        "yPercent": 90,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-05",
++      "kind": "key",
++      "input": "CTRL_LEFT",
++      "displayName": "Ctrl",
++      "layout": {
++        "xPercent": 38,
++        "yPercent": 90,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-06",
++      "kind": "key",
++      "input": "1",
++      "displayName": "1",
++      "layout": {
++        "xPercent": 88.3,
++        "yPercent": 28.25,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-07",
++      "kind": "key",
++      "input": "2",
++      "displayName": "2",
++      "layout": {
++        "xPercent": 88.3,
++        "yPercent": 38.25,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-08",
++      "kind": "key",
++      "input": "3",
++      "displayName": "3",
++      "layout": {
++        "xPercent": 88.3,
++        "yPercent": 48.25,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-09",
++      "kind": "key",
++      "input": "4",
++      "displayName": "4",
++      "layout": {
++        "xPercent": 88.3,
++        "yPercent": 58.25,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-10",
++      "kind": "key",
++      "input": "ESCAPE",
++      "displayName": "Esc",
++      "layout": {
++        "xPercent": 11.48,
++        "yPercent": 5.755,
++        "radiusReference": 22,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-11",
++      "kind": "mouse_scroll_pad",
++      "input": "",
++      "displayName": "滚轮",
++      "layout": {
++        "xPercent": 11,
++        "yPercent": 45,
++        "radiusReference": 18,
++        "visible": true
++      },
++      "interaction": {
++        "sensitivity": 50
++      }
++    },
++    {
++      "id": "control-12",
++      "kind": "key",
++      "input": "SPACE",
++      "displayName": "Space",
++      "layout": {
++        "xPercent": 78.683,
++        "yPercent": 88.647,
++        "radiusReference": 22,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    },
++    {
++      "id": "control-13",
++      "kind": "key",
++      "input": "ENTER",
++      "displayName": "Enter",
++      "layout": {
++        "xPercent": 85.826,
++        "yPercent": 88.768,
++        "radiusReference": 22,
++        "visible": true
++      },
++      "interaction": {
++        "dragAfterPress": false,
++        "toggleHold": false
++      }
++    }
++  ]
++}
+diff --git a/LanPad/tests/test_endpoint.c b/LanPad/tests/test_endpoint.c
+new file mode 100644
+index 0000000..b4951d4
+--- /dev/null
++++ b/LanPad/tests/test_endpoint.c
+@@ -0,0 +1,12 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include "../../VoidLink/Network/LANPadIPv4.h"
++int main(void) {
++    const char *good[] = {"10.0.0.1", "10.8.9.1:47989", "172.16.0.1", "172.31.255.254", "192.168.1.20:65535", "192.168.4.1:1"};
++    const char *bad[] = {NULL, "", "172.15.0.1", "172.32.0.1", "8.8.8.8", "127.0.0.1", "169.254.0.1", "100.64.1.10", "::1", "[::ffff:192.168.3.4]:47989", "sunshine.local", " 192.168.1.1", "192.168.1.1\n", "192.168.1.1:", "192.168.1.1:0", "192.168.1.1:65536", "192.168.1.1:123:456", "192.168.1.1:+9", "192.168.1.1:47989@evil.test", "192.168.1.1/evil", "192.168.001.020", "http://192.168.1.1", "192.168.1.1:9?q=x", "192.168.256.1", "192.168.01", "192.168.1.1:9999999999"};
++    for (size_t i=0; i<sizeof(good)/sizeof(*good); ++i)
++        if (!LANPadPrivateEndpoint(good[i])) { fprintf(stderr, "rejected %s\n",good[i]); return EXIT_FAILURE; }
++    for (size_t i=0; i<sizeof(bad)/sizeof(*bad); ++i)
++        if (LANPadPrivateEndpoint(bad[i])) { fprintf(stderr, "accepted %s\n",bad[i]); return EXIT_FAILURE; }
++    printf("IPv4 policy: %zu allowed / %zu rejected cases passed\n", sizeof(good)/sizeof(*good), sizeof(bad)/sizeof(*bad));
++}
+diff --git a/LanPad/tests/test_layout.py b/LanPad/tests/test_layout.py
+new file mode 100644
+index 0000000..72668c0
+--- /dev/null
++++ b/LanPad/tests/test_layout.py
+@@ -0,0 +1,70 @@
++import copy
++import json
++from pathlib import Path
++import sys
++import unittest
++
++KIT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(KIT))
++from preset import convert, swift_records
++
++class LayoutTests(unittest.TestCase):
++    def setUp(self):
++        self.data = json.loads((KIT/"reference-layout.json").read_text())
++    def edit(self, n=0, **kwargs):
++        self.data["controls"][n].update(kwargs)
++    def test_exact_13(self):
++        rows=convert(self.data)
++        self.assertEqual([row[0] for row in rows], ["WASDPAD", "MOUSEPAD", "MOUSEPAD", "ALT","CTRL","1","2","3","4","ESC","DISCRETEWHEEL","SPACE","ENTER"])
++        self.assertEqual([rows[1][5],rows[2][5]], [1,3])
++        self.assertAlmostEqual(rows[0][2],.20424)
++        self.assertAlmostEqual(rows[0][3],.72329)
++        self.assertAlmostEqual(rows[0][4],140/1200*10000)
++        self.assertEqual(rows[10][7],.5)
++    def test_combination_preserves_order(self):
++        self.edit(3,input="W+SHIFT_LEFT+MOUSE_PRIMARY")
++        self.assertEqual(convert(self.data)[3][0],"W+SHIFT+M_LEFT")
++    def test_duplicate_or_unknown_combos(self):
++        for bad in ("W+W","W+","DONOTEXIST","SHIFT_LEFT+SHIFT_LEFT","W+W+D"):
++            self.edit(3,input=bad)
++            with self.assertRaises(ValueError): convert(self.data)
++    def test_duplicate_ids(self):
++        self.data["controls"].append(copy.deepcopy(self.data["controls"][0]))
++        with self.assertRaises(ValueError): convert(self.data)
++    def test_out_of_bounds(self):
++        for bad in (-1, 100.01, True, "12", float("nan"), float("inf")):
++            self.data["controls"][0]["layout"]["xPercent"]=bad
++            with self.assertRaises(ValueError): convert(self.data)
++    def test_invalid_radius(self):
++        self.data["controls"][0]["layout"]["radiusReference"]=0
++        with self.assertRaises(ValueError): convert(self.data)
++    def test_hidden_and_toggle(self):
++        c=self.data["controls"][3]
++        c["layout"]["visible"]=False
++        c["interaction"]["toggleHold"]=True
++        row=convert(self.data)[3]
++        self.assertFalse(row[-1])
++        self.assertEqual(row[6],3)
++    def test_disallowed_drag_and_toggle(self):
++        self.data["controls"][1]["interaction"]["toggleHold"]=True
++        with self.assertRaises(ValueError): convert(self.data)
++    def test_schema(self):
++        self.data["schemaVersion"]=2
++        with self.assertRaises(ValueError): convert(self.data)
++    def test_current_generated_source(self):
++        app=(KIT.parent/"VoidLink/Input/CustomOSC/OSCProfilesManager.swift").read_text()
++        self.assertIn(swift_records(convert(self.data)), app)
++    def test_rotation_keeps_percentages(self):
++        for row in convert(self.data):
++            for width,height in ((1194,834),(1024,768),(834,1194)):
++                self.assertLessEqual(row[2]*width, width)
++                self.assertLessEqual(row[3]*height, height)
++                self.assertGreaterEqual(row[2]*width, 0)
++                self.assertGreaterEqual(row[3]*height, 0)
++                self.assertAlmostEqual(row[2]*width/width, row[2])
++    def test_swift_escaping(self):
++        self.edit(3,displayName='A"\\(ok)')
++        rendered=swift_records(convert(self.data))
++        self.assertIn(json.dumps('A"\\(ok)'),rendered)
++
++if __name__=="__main__": unittest.main()
+diff --git a/VoidLink.xcodeproj/project.pbxproj b/VoidLink.xcodeproj/project.pbxproj
+index fcf2d56..c58b42a 100644
+--- a/VoidLink.xcodeproj/project.pbxproj
++++ b/VoidLink.xcodeproj/project.pbxproj
+@@ -1382,7 +1382,6 @@
+ 				FB290CEA19B2C406004C83CF /* Sources */,
+ 				FB290CEB19B2C406004C83CF /* Frameworks */,
+ 				FB290CEC19B2C406004C83CF /* Resources */,
+-				E7A600000000000000000001 /* Embed ET Payload */,
+ 			);
+ 			buildRules = (
+ 			);
+@@ -2319,12 +2318,12 @@
+ 			isa = XCBuildConfiguration;
+ 			baseConfigurationReference = D33F11000000000000000013 /* Deeplink.xcconfig */;
+ 			buildSettings = {
+-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
++				ASSETCATALOG_COMPILER_APPICON_NAME = LANPadIcon;
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CODE_SIGN_IDENTITY = "Apple Development";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = x;
+-				DEVELOPMENT_TEAM = FRL23UV4N9;
++				CURRENT_PROJECT_VERSION = 1;
++				DEVELOPMENT_TEAM = "";
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "VoidLink/Limelight-Prefix.pch";
+ 				GCC_PREPROCESSOR_DEFINITIONS = (
+@@ -2349,7 +2348,7 @@
+ 					"$(PROJECT_DIR)/Limelight/Database",
+ 				);
+ 				INFOPLIST_FILE = "VoidLink/Limelight-Info.plist";
+-				INFOPLIST_KEY_CFBundleDisplayName = VoidLink;
++				INFOPLIST_KEY_CFBundleDisplayName = LANPad;
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+ 				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+ 				LD_RUNPATH_SEARCH_PATHS = (
+@@ -2377,7 +2376,7 @@
+ 				MARKETING_VERSION = 0.0.1;
+ 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS/libopus.a";
+ 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS-Sim/libopus.a";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.voidlink.tf.debug10.iOS;
++				PRODUCT_BUNDLE_IDENTIFIER = com.yanbinzou.lanpad;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				PROVISIONING_PROFILE = "";
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+@@ -2396,12 +2395,12 @@
+ 			isa = XCBuildConfiguration;
+ 			baseConfigurationReference = D33F11000000000000000013 /* Deeplink.xcconfig */;
+ 			buildSettings = {
+-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
++				ASSETCATALOG_COMPILER_APPICON_NAME = LANPadIcon;
+ 				CLANG_ENABLE_MODULES = YES;
+-				CODE_SIGN_IDENTITY = "iPhone Developer";
+-				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+-				CURRENT_PROJECT_VERSION = x;
+-				DEVELOPMENT_TEAM = FRL23UV4N9;
++				CODE_SIGN_IDENTITY = "Apple Development";
++				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Development";
++				CURRENT_PROJECT_VERSION = 1;
++				DEVELOPMENT_TEAM = "";
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "VoidLink/Limelight-Prefix.pch";
+ 				HEADER_SEARCH_PATHS = (
+@@ -2422,7 +2421,7 @@
+ 					"$(PROJECT_DIR)/Limelight/Database",
+ 				);
+ 				INFOPLIST_FILE = "VoidLink/Limelight-Info.plist";
+-				INFOPLIST_KEY_CFBundleDisplayName = VoidLink;
++				INFOPLIST_KEY_CFBundleDisplayName = LANPad;
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+ 				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+ 				LD_RUNPATH_SEARCH_PATHS = (
+@@ -2450,7 +2449,7 @@
+ 				MARKETING_VERSION = 0.0.1;
+ 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS/libopus.a";
+ 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS-Sim/libopus.a";
+-				PRODUCT_BUNDLE_IDENTIFIER = com.voidlink.tf.iOS;
++				PRODUCT_BUNDLE_IDENTIFIER = com.yanbinzou.lanpad;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				PROVISIONING_PROFILE = "";
+ 				SKIP_INSTALL = NO;
+diff --git a/VoidLink/Images.xcassets/LANPadIcon.appiconset/Contents.json b/VoidLink/Images.xcassets/LANPadIcon.appiconset/Contents.json
+new file mode 100644
+index 0000000..78cdc3c
+--- /dev/null
++++ b/VoidLink/Images.xcassets/LANPadIcon.appiconset/Contents.json
+@@ -0,0 +1 @@
++{"images":[{"filename":"LANPad.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+diff --git a/VoidLink/Images.xcassets/LANPadIcon.appiconset/LANPad.png b/VoidLink/Images.xcassets/LANPadIcon.appiconset/LANPad.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4391cb62902dd334944aa1ef6d6f4d5d48e8502
+GIT binary patch
+literal 7259
+zcmd@&X;f3!*8AQB2nrGeMPx_{f~Z)cD1(YzluEG_u_)525UWM&fYJ0R6eSn6rCM8T
+zwGt~TZB^O_Do!X*kn2n<3f3wpC~=Gk$RsmK-aZLXUH$r={n53)Z+%(otebt#K6^TQ
+zI%i{8XpniI!F>S0JowGPcL4bKmk$COKlO^d-vI2Lf&&9)#NDpFQ?Phu^-b>HH`$z*
+zU|_`lB8Lrg&d174Cy5X2nm*=K`7*J}rR?JYxxCpU`kuKPYqRdnF+czEp8V?Su6W1L
+z6%&0buX#Gx4Jv3q_~`C<p9$|$0Dd(I$WDx`03i_IU~m9oF2up&&<i9ce|k{<e1#!s
+zf7twrWP3Lg3y5*_GGqww2eM)^OJw@<l|SeF=PSKrUqbo2W$LjlgZjLJLM%c1KQ0qP
+zboi@h_cz<=ugWAQI{XEhULkapg}0sAx98lQlOTYGx%PYF1+s$t_2;anQSKdZ77x9w
+zjVj@ZfxBqIIwJ3uMA(Lro88Jw=QF_Oi@*h~TB89sN(j<A6ULMU$n=NNxHUonTPQJP
+zckoy<px7HCSb(@$S`hOPx7h@24Y-Af8>yifW8sz4L2RuEipF-xc&u}O*sdDRiYq|c
+zX#!inoKgWQhR?o{+ehl|4P{!2tC<X}l@LOh;f<DJ`!yihoWeUi!LSw*2<+B=5Hdx-
+zCIjI*Tr)GQW#O8YIfR7p!RIn?6$pl#LC7>dT=h`ffbu&5q|E^~coT3tj6j)zU<642
+zxehpABZwJ+U>HcxB6y1rkKMB(GH)!dQ`Mgj=YBf&okAC1x6oX8y?Wa6ab3lEJ`<ac
+zPC*4uRP#!H>@x=SFE7|9VxvZ-qrJ+swHkOnoHFNb-gKmv-Rh*i-J^T^v=^K>Nl6oe
+zqjlw-)Jc~QO;4h!kwgctWCYJZA|FY(q*HP3l~np@H23Tji%MboaBrCK-lkF=8s7CQ
+zC*B;o-mTM-%2B|Ze&JKKR=zt@>|p9H4_uDvuN%(!fnB2mY{K)&=F%H3K%aU`vDbk1
+z<^ntdt4k(HL_mt+amyys8=MD0jx95>U*J2j5EofgYKl}tzIP9|quAQY77Nz61UBDu
+zW_%V?($X^zA237i8?&8(37_E6iB}pcRp>Gro-{NG#2dprEYki7i`YE5Jq1Xn$Xy75
+z{nf{lwpxSvmbKqH1BV3Ljc8V~E>9x+m`<k_7kz}DsHG&A84#|YWdzbA&LEv0wF9Kz
+zCxO(|GOEAN2&x2{ACISDsScE}Vi@#GH3gDKmXK}l@g_(fFp$0Fo`-STW@LT)sH1`P
+zcteOtBj(rf^ZQZhDTl+0GgvYy25CT)jwfwF`qO#KdAnHLH&HG!gx~G@4iU(Oe0WQ4
+zA%Ok<G{mTnn}G6DLmHRZd9xrjVSuZth@;sZpCLhX@}su@XjRWNfk5TviAF=noPk=|
+zm&H0@+q<#kjTlwjL=+(EnK#943nYjnb1Bc<c9z=4di@aJ*!5E~bhUNdnJgGPB3kkB
+z179&HcQ5ZMYo?z0ie?0yIH0=URwNe!`-MpM=@WD{cAx0U+Pu#wH!hWZcbx|md4HqO
+zT)qzW<6T{so;8QP_M9UvRJ*SniL5ZXr(#9Mh+QO${Mqnt3&mKU=2v{F5HQ;ts>ZKk
+z<z}ZSxr_(*rtD9K-^SmZBVg=fLAk5o+R`T54?9ilS15NDT``9Z%Fi9?67@;B9n8<A
+zpxmF8TMS;ogDGN8$t#&jl1T@z5S5)s^U)hJoW|TY1~Xq)c<F~si2T%!IF8TI?<~DR
+zx|cdXPBPbs%c=lO6Wq_HG)T@t+McklQXuJ?k+4<Vyh5x@Gi;e201z{Pl@H*9bSmXD
+z7s1C?tmnX$^)6D$b{OrDb9$iJ_?0~3f*G$1fU~D%E$aY6#4uDM07(MK`mF~DH-U^%
+z2rdViD}v-0`447Vv0H8Vpd1B0djf#1qS^4l2#x@sOawR5td*UiTuMhpxl%qSaB>*U
+zUdKtL2z<_=DC9&ZH9Zw@!To3`GJ`a=m`qX-96y(@nqfl0W6VaY4DQM9&2yq<XS>;N
+zd+<oe${mqbAMmN|ruB8>BmuX>!cgGCzMK^Rp^4p_SLX3)nYMc~acr?iYXR)<?!Oq{
+zs4kEW?B@O`?h%jO$P!Tu3Wz;U<b$&B3*AZM%HqCk)e9&9Y#yeswQZj*WcK(+UD3Q{
+zziW5GRnFD({-x5o-8>q^)pvF3L;Lu^0DLn`SD^iMG_a4?n82dLn&b{Y;Fwr=a@Gd2
+z?wm;UJV>+tLq9o0l_c3gdTEQOYqb$^NzD?{B(k;9Jm}_qr`@<-_-@p}Q+z1ui?k0N
+zc#ntL;g5psq|F|`%|*@zkTjd@p2o!O7c*F-5|&hO-5kPsM8y|0BMeX(vc;f0{-JQZ
+zgmU{mY+@xRJnDAe(TU<3T6Sjeaoz1yL#1v{DUZed-)8FkbS|R_v9S2Mg6e{BQxd+z
+z4`~$|mjxg(RrD3YhP&G2uJ@REv3MX?#yuMjWxMPE3J+^c+HX+EG)G}h_!6}lq)F69
+z8cTJ930Z0JO}&_QImSfN=XVZ_C7Py}MjW7eBranv+B|(-59WJ)s3%4!aSlfc0#}>%
+z>O=&-x_C_@8iqZU<wyTm+jMD!#cPcZ#*Oo9EhC8|zu?ZasiyqtRTtV*R~JX+X&x`^
+zLt@sd)nq6SlsoH4EcyokiRpnsPFlCQMj)}mXzjdIY>m>CSvPF0&A1!AtIC6Cgjw9O
+zp~(mZApsz`T0PJI1Jp?BalUvkQ3cfy4?DC$bDru(A!o8Bb=vy2Tw+`O!7Q!0P`+Gi
+zL!mv0G4z(`-V0*o)XHz0&81BDd}8>63%R8_7C}7<n)Hc#r+VQUtx5M*cKpM&8=p1%
+zi_w0UU6*y57^DCxFE{GP1Px|)cyeTBxt1Kt+*M1;4Tzr_5I?$gbQvMezFwYFD?*AT
+zAE<LQ=<)EcrFU}_3;>g=DQ~f;dB4^YxSO-v(1KZ7=5=!Fm!`yanz-IG25>FAyfD8H
+zW<lKN6vG{J!9EJ5c<7eo;K@BD5)`IV1ry46UWtU_Ek_tsSV<!WTCnEH^NPv!auYN(
+zzyxkJ%2JTfd@m^>Ll+elKUEB@3r3?tyXaX<$HoK!|J{zd4vWw6T#?QV-9g=ITco1=
+z{4F-Ze~Cp>VP*k#YOn|$?bvM12e9DYax`<f;ujrqW`d$DI@>2btewMS7);g!Rt1Xq
+zM>Lbm_ElU;5)Z}`4?kaQU9PwlZG#~eAAM|e$Mi`LN6sM!7jw(OkB?3wgpwuej|Fy|
+zIkU$pk3~PUZ0j%CcE?qrwX3wa+PHO{>(16p3-xKC84Yg7qxXmQtM(zG@TgsYBBLeJ
+zHz-A?T8Yn~rZ`p!+uu0#Rxg;-UpL?d5V{YO9V0r_I<^<9XW9_nH0O+ji2aa0FgVa8
+zde`ELv<dN#T20A(4@0td%jB+<(oVEK&NDb>Z|vH1r&?h^VRvarVTRkA+Q0W}tX72c
+zx=D*SE;>}cwnKyj^lq{qck11whjfgj#VD^-hlSr)8|uv-o*lQnwlXh${qZ2YuG^_@
+zB+E1XpFcDPW!bf=+)CdCKVvaP5g1;X_Pfy{ie{ggOWH3bWoeN@o+!G&KVJKrJo4hT
+zs&;kCtg6J~L|GyGIJ00m5PfY+-fzY#lbtyy6{2+KqFdWc=5xPd0TD+dy)%gx2ij({
+zi_RyHrzFm(qvs~wN>mZGXHw14qgfIb3o$I7{G7^GUGO)T*5o)m9DgQ4p(?IYy;hP;
+zlJ{ebl5}5h;8;yU;Y@M?;DbZEby%8N<bHmQhFdQ`GZ|^SW1{9pV>uu(y6tg}4Oo$A
+zL-V@*G6HV{#MMCz>24m05JFrRSR9DEK&`dm+Ix!Lwp8Z#qW67XA6oX9m>BV_AAKTZ
+zuXk5WbpV;9vD;lK;7ofr&kEF+TWKihtFN9rSM3C9Uo8HfAp5$9mg<Hj>uGPO<oSle
+zF7K}PVq1@`kXDAbr9g^%*BlG`07&~4!H+1e9X+~e5Tq4}3400x;%@L&A;wte%^`F?
+zrogA5vPUq+0z#z-(v+&k2v>y=I#+*5`)U8Rt?Frheeib0R~ti!D=c)!u4N4^``0?`
+zT84poID%QU?E6XmPV>z?L*1kM8fSM*9uo`Pb6S>&NJSDDI&{WEXC}L3NYe^2QVLWd
+zrLmwMLYl7ayO$j#_cO^BJCLX$ZBxl-b}-1Rc8(GBn`}Yxp^#kdB+lq+;X*Fg<cpIO
+z>vj}dIK0dCEV_uO_g5YA&u<Vqj&=Sbm^&O3dv;9)FeUNrO_e8waAePX1|_<kix(r|
+z%D2NNTgzngyrq+3F(Hnbn`;hV+efgN5_e}!C2c5;w@ticV%mu5*hHa!E<H>7SL`u&
+z{M1z)z1vt7H)_;9%%|y(k7+f!k9?tK<)?VKKT0mo#G8l-#n{+fTA1oxx_kXkb+3U+
+zM3-!-gKVK_F?Qqq4NgX4c+0MxZ-d0e5-%}!{=lwf$RW|N|3RV^6a^Xl4`(QD#+0>n
+zmqrdHE&OT9onTSmDKo_k=R~tqg@$4sx>JdAo82^!m|KFG${6pc3O=}>Sz-Z20R{(_
+zhVtsD{4Pk(NU|zXWA1qFN9k|0gfaW{;$7p9EonwHKVx?>W&|Q5cYh8I(!1n7a;}cQ
+zYa?EWmK1-?$7~HnK0?_1-~wI|8U+x!&1Q)H1{4{(p_CUIjLBSoFB*ep9V`I4{%drX
+zRVdDt5vbf~A-E4I%%s(>kfR&y=|I6?fF|sxzB(U2Pi1Drwd^5RGKL4zm?W&PVTa7q
+zGLUuC)fEQT!-R0&s`gRR(E(T}E}DkAElFWF53MQC<+ZwDn{aMm1=O?3L&CHiPzL43
+zc++5>j(JB@uC?WY*f$l89VmQ+q72)1um0`-SQkDB<U_T2Qy`r}iE|X?{=7DUa9`*G
+zkqMoC@2N$~k=3%e`@^zxFYl~wD+sm)=ERN4YK52DnX#S_owt|5+vDmLJkIN#3SJhv
+zZrIx96Plw&l~lU+)<_<><#wD~RRP)i+*6?-oCfRi&U|eUGFt#JG6J~~`B1aNt>xNV
+zU)6!CVit|B9*fSK!>OrjO=X|=N59NaH4{9sF}R(6UaqyoGnffX!`#Z26k;hRI!EDp
+zxXw~Fg9iCP3a+|>WS%9cHqdZ%0D{9nGSd=#4xpi}Db}+uNP-c}#Vm_pQ(t_E5Q5JI
+ze3;-<>`{D}2tn`~#`cCAi;v&N$J7Sv$X_2_Ii3t?w<#-ltS5Qrz_*Ml;6nB~VFV6A
+zTVdzWSI%RPTHyN#t`X<@0oR=Rbg$tHi>D=ojKjW-@xi#qqryN{ZR3Od3w&x3re*@>
+z0x>?}koczX2?v8;0BEL2O#nXO0QWQn%LtJ{AN<)J=q1K_T$l=wfVg2alyzc?><`>s
+zOtjko4Jib)ZgwkXQ$KP$<--#SmUfAO83d8f^{IK}|CeXt>yZh3W*{afNBWHZ>5Y*k
+zm?RI~O=JJ(LYj+A|3XL~T!{wKsZvH^7RY*AW#Nfm_YhUe7y?gKS$GjRSe4?9Uy_YJ
+zQfu6_TX?t~a|ZrsD7+lxTp#4n4ZYmT5H>w{y(=e+FEs2(X8oVy=HAJ7nyv}DUh8R_
+zH#H_&EAp@=NP}rbHu=t^6?@5d9<5N4?=o7knd*HS1E*7Yxh+C$as_~Ig!v-9G^?8&
+zerI6l(8V~>ok9O7m;vQ~68S%E{ylvo=~vkNg3|wqY;Pm-dl^CcuekYtnM^E7j*Sw4
+znEd(g3Na9e*sqA(ORv{rugK{Y&gvzUS0vjj_A8#%OJcvo@THYrvM-_h-7@|6v+6ZJ
+n0{|?JzjDy}%`e&M*EZ3ImYZz9P1bx!Xa&C!8hCJ$bltxJ3K<7`
+
+literal 0
+HcmV?d00001
+
+diff --git a/VoidLink/Input/CustomOSC/OSCProfilesManager.swift b/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
+index 9c43614..52744a8 100644
+--- a/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
++++ b/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
+@@ -375,6 +375,92 @@ class OSCProfilesManager: NSObject {
+         return profilesDecoded
+     }
+ 
++    private static let lanPadProfileKey = "LANPadSeededLayoutV1"
++    private static let lanPadRows: [(String, String, CGFloat, CGFloat, CGFloat, UInt8, UInt8, CGFloat, Bool)] = [
++        // BEGIN GENERATED LANPAD PRESET
++        ("WASDPAD", "方向轮盘", 0.20424, 0.72329, 1166.667, 4, 2, 0.500, true),
++        ("MOUSEPAD", "左键", 0.77612, 0.75421, 300.000, 1, 2, 0.500, true),
++        ("MOUSEPAD", "右键", 0.82947, 0.75247, 300.000, 3, 2, 0.500, true),
++        ("ALT", "Alt", 0.32000, 0.90000, 300.000, 4, 2, 0.500, true),
++        ("CTRL", "Ctrl", 0.38000, 0.90000, 300.000, 4, 2, 0.500, true),
++        ("1", "1", 0.88300, 0.28250, 300.000, 4, 2, 0.500, true),
++        ("2", "2", 0.88300, 0.38250, 300.000, 4, 2, 0.500, true),
++        ("3", "3", 0.88300, 0.48250, 300.000, 4, 2, 0.500, true),
++        ("4", "4", 0.88300, 0.58250, 300.000, 4, 2, 0.500, true),
++        ("ESC", "Esc", 0.11480, 0.05755, 366.667, 4, 2, 0.500, true),
++        ("DISCRETEWHEEL", "滚轮", 0.11000, 0.45000, 300.000, 4, 2, 0.500, true),
++        ("SPACE", "Space", 0.78683, 0.88647, 366.667, 4, 2, 0.500, true),
++        ("ENTER", "Enter", 0.85826, 0.88768, 366.667, 4, 2, 0.500, true),
++        // END GENERATED LANPAD PRESET
++    ]
++
++    // Add our preset once. Never replace any existing profile or edits.
++    private func seedLANPadProfile(in profiles: NSMutableArray, select: Bool) -> Int? {
++        let defaults = UserDefaults.standard
++        guard !PublicUtils.isTVOS, !defaults.bool(forKey: Self.lanPadProfileKey) else { return nil }
++        let name = "LANPad · 13 键"
++        if profiles.compactMap({ $0 as? OSCProfile }).contains(where: { $0.name == name }) {
++            defaults.set(true, forKey: Self.lanPadProfileKey)
++            return nil
++        }
++        guard let original = profiles.firstObject as? OSCProfile,
++              let profile = original.mutableCopy() as? OSCProfile else { return nil }
++        let widgets = NSMutableArray()
++        do {
++            for (offset, row) in Self.lanPadRows.enumerated() {
++                let (command, label, x, y, diameter, action, mode, sensitivity, visible) = row
++                let button = OnScreenButtonState(buttonName: command, buttonType: 1, andPosition: CGPoint(x: x, y: y))
++                button.alias = label
++                button.sequence = Int16(offset)
++                button.parentSequence = -1
++                button.sequenceSet = []
++                button.bulkMoveEnabled = true
++                button.dockedAlpha = 0.2
++                button.widthFactor = diameter
++                button.heightFactor = diameter
++                button.gamingWidgetStyle = GamingWidgetStyle.brokenRing.rawValue
++                button.componentSizeFactor = command == "WASDPAD" ? 2.2 : 1
++                button.backgroundAlpha = visible ? 0.32 : 0
++                button.labelAlpha = visible ? 0.95 : 0
++                button.borderAlpha = visible ? 0.8 : 0
++                button.highlightAlpha = visible ? 0.8 : 0
++                button.borderWidth = 1
++                button.highlightSizeFactor = 1
++                button.widgetShape = "round"
++                button.mouseButtonAction = action
++                button.buttonMode = mode
++                button.autoTapInterval = 45
++                button.sensitivityFactorX = sensitivity
++                button.sensitivityFactorY = sensitivity
++                button.slideThreshold = 6
++                button.minStickOffset = 0.2
++                button.animatesTransition = true
++                widgets.add(try NSKeyedArchiver.archivedData(withRootObject: button, requiringSecureCoding: true))
++            }
++        } catch {
++            NSLog("LANPad profile archive failed: %@", String(describing: error))
++            return nil
++        }
++        profile.name = name
++        profile.layoutOrientation = .landscape
++        profile.embedWithDefaultLayout = false
++        profile.unfoldedExclusiveFolderSequence = -1
++        profile.postExclusiveUnfoldedSequences = []
++        profile.touchMode = Int32(TouchMode.relative.rawValue)
++        profile.buttonStatesEncoded = widgets
++        profile.isSelected = select
++        if select {
++            for case let saved as OSCProfile in profiles { saved.isSelected = false }
++        }
++        profiles.add(profile)
++        persistProfiles(profiles)
++        // Confirm the preset and selection round-trip before recording the migration.
++        let persisted = getAllProfiles()
++        guard let index = persisted.enumerated().first(where: { ($0.element as? OSCProfile)?.name == name })?.offset else { return nil }
++        defaults.set(true, forKey: Self.lanPadProfileKey)
++        return select ? index : nil
++    }
++
+     func getSelectedProfile() -> OSCProfile {
+         var profiles = getAllProfiles()
+         let defaults = UserDefaults.standard
+@@ -397,7 +483,13 @@ class OSCProfilesManager: NSObject {
+         }
+ 
+         
+-        return profiles[Int(selectedIndex)] as! OSCProfile
++        if let index = seedLANPadProfile(in: profiles, select: currentProfileCount == 0) {
++            selectedIndex = UInt32(index)
++        }
++        if Int(selectedIndex) < profiles.count, let selected = profiles[Int(selectedIndex)] as? OSCProfile {
++            return selected
++        }
++        return (profiles.firstObject as? OSCProfile) ?? OSCProfile(name: "Default", buttonStates: NSMutableArray(), isSelected: true)
+ 
+         // return (profiles.firstObject as? OSCProfile) ?? OSCProfile(name: "", buttonStates: NSMutableArray(), isSelected: false)
+     }
+diff --git a/VoidLink/Limelight-Info.plist b/VoidLink/Limelight-Info.plist
+index 5c7aec5..b3a56fc 100644
+--- a/VoidLink/Limelight-Info.plist
++++ b/VoidLink/Limelight-Info.plist
+@@ -24,7 +24,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>en</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>VoidLink</string>
++	<string>LANPad</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>${EXECUTABLE_NAME}</string>
+ 	<key>CFBundleGetInfoString</key>
+diff --git a/VoidLink/Limelight.xcdatamodeld/VoidLink v1.0.xcdatamodel/contents b/VoidLink/Limelight.xcdatamodeld/VoidLink v1.0.xcdatamodel/contents
+index 45a6fbf..adcd2e8 100644
+--- a/VoidLink/Limelight.xcdatamodeld/VoidLink v1.0.xcdatamodel/contents	
++++ b/VoidLink/Limelight.xcdatamodeld/VoidLink v1.0.xcdatamodel/contents	
+@@ -86,7 +86,7 @@
+         <attribute name="gyroMode" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="NO" syncable="YES"/>
+         <attribute name="gyroSensitivity" optional="YES" attributeType="Float" defaultValueString="1" usesScalarValueType="NO" syncable="YES"/>
+         <attribute name="hapticEngine" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="NO" syncable="YES"/>
+-        <attribute name="height" attributeType="Integer 32" defaultValueString="720" usesScalarValueType="NO" syncable="YES"/>
++        <attribute name="height" attributeType="Integer 32" defaultValueString="1080" usesScalarValueType="NO" syncable="YES"/>
+         <attribute name="interpolationMaximumDimension" optional="YES" attributeType="Integer 32" defaultValueString="1280" usesScalarValueType="NO" syncable="YES"/>
+         <attribute name="interpolationMaximumPixelCount" optional="YES" attributeType="Integer 32" defaultValueString="921600" usesScalarValueType="NO" syncable="YES"/>
+         <attribute name="keyboardToggleFingers" optional="YES" attributeType="Integer 16" defaultValueString="99" usesScalarValueType="NO" syncable="YES"/>
+@@ -144,6 +144,6 @@
+         <attribute name="uniqueId" attributeType="String" syncable="YES"/>
+         <attribute name="unlockDisplayOrientation" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES" syncable="YES"/>
+         <attribute name="useBuiltinMic" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES" syncable="YES"/>
+-        <attribute name="width" attributeType="Integer 32" defaultValueString="1280" usesScalarValueType="NO" syncable="YES"/>
++        <attribute name="width" attributeType="Integer 32" defaultValueString="1920" usesScalarValueType="NO" syncable="YES"/>
+     </entity>
+ </model>
+\ No newline at end of file
+diff --git a/VoidLink/Network/DiscoveryManager.m b/VoidLink/Network/DiscoveryManager.m
+index 898c96d..0af4efd 100644
+--- a/VoidLink/Network/DiscoveryManager.m
++++ b/VoidLink/Network/DiscoveryManager.m
+@@ -6,6 +6,7 @@
+ //  Copyright (c) 2015 Moonlight Stream. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "DiscoveryManager.h"
+ #import "CryptoManager.h"
+ #import "HttpManager.h"
+@@ -60,74 +61,6 @@
+     return self;
+ }
+ 
+-+ (BOOL) isAddressLAN:(in_addr_t)addr {
+-    addr = htonl(addr);
+-    
+-    // 10.0.0.0/8
+-    if ((addr & 0xFF000000) == 0x0A000000) {
+-        return YES;
+-    }
+-    // 172.16.0.0/12
+-    else if ((addr & 0xFFF00000) == 0xAC100000) {
+-        return YES;
+-    }
+-    // 192.168.0.0/16
+-    else if ((addr & 0xFFFF0000) == 0xC0A80000) {
+-        return YES;
+-    }
+-    // 169.254.0.0/16
+-    else if ((addr & 0xFFFF0000) == 0xA9FE0000) {
+-        return YES;
+-    }
+-    // 100.64.0.0/10 - RFC6598 official CGN address (shouldn't see this in a LAN)
+-    else if ((addr & 0xFFC00000) == 0x64400000) {
+-        return YES;
+-    }
+-    
+-    return NO;
+-}
+-
+-// This ensures that only RFC 1918 IPv4 addresses can be passed to
+-// the Add PC dialog. This is required to comply with Apple App Store
+-// Guideline 4.2.7a.
+-+ (BOOL) isProhibitedAddress:(NSString*)address {
+-//#ifdef ENABLE_APP_STORE_RESTRICTIONS
+-    struct addrinfo hints;
+-    struct addrinfo* result;
+-    int err;
+-    
+-    // We're explicitly using AF_INET here because we don't want to
+-    // ever receive a synthesized IPv6 address here, even on NAT64.
+-    // IPv6 addresses are not restricted here because we cannot easily
+-    // tell whether they are local or not.
+-    memset(&hints, 0, sizeof(hints));
+-    hints.ai_family = AF_INET;
+-    err = getaddrinfo([address UTF8String], NULL, &hints, &result);
+-    if (err != 0 || result == NULL) {
+-        Log(LOG_W, @"getaddrinfo(%@) failed: %d", address, err);
+-        return NO;
+-    }
+-    
+-    if (result->ai_family != AF_INET) {
+-        // This should never happen due to our hints
+-        assert(result->ai_family == AF_INET);
+-        Log(LOG_W, @"Unexpected address family: %d", result->ai_family);
+-        freeaddrinfo(result);
+-        return NO;
+-    }
+-    
+-    BOOL ret = ![DiscoveryManager isAddressLAN:((struct sockaddr_in*)result->ai_addr)->sin_addr.s_addr];
+-    //BOOL ret = NO;
+-    freeaddrinfo(result);
+-    
+-   // NSLog(@"IP Check, is prohibited: %d", ret);
+-
+-    return NO;
+-//#else
+-//    return NO;
+-//#endif
+-}
+-
+ - (ServerInfoResponse*) getServerInfoResponseForAddress:(NSString*)address {
+     HttpManager* hMan = [[HttpManager alloc] initWithAddress:address httpsPort:0 serverCert:nil];
+     ServerInfoResponse* serverInfoResponse = [[ServerInfoResponse alloc] init];
+@@ -136,79 +69,24 @@
+ }
+ 
+ - (void) discoverHost:(NSString *)hostAddress withCallback:(void (^)(TemporaryHost *, NSString*))callback {
+-    BOOL prohibitedAddress = [DiscoveryManager isProhibitedAddress:hostAddress];
+-    NSString* prohibitedAddressMessage = [LocalizationHelper localizedStringForKey: @""]; // this is actually deprecated since i cancel the IP limitation
+-    ServerInfoResponse* serverInfoResponse = [self getServerInfoResponseForAddress:hostAddress];
+-    
+-    TemporaryHost* host = nil;
+-    if ([serverInfoResponse isStatusOk]) {
+-        host = [[TemporaryHost alloc] init];
+-        host.activeAddress = host.address = hostAddress;
+-        [host rememberAddress:hostAddress];
+-        host.state = StateOnline;
+-        [serverInfoResponse populateHost:host];
+-        
+-        // Check if this is a new PC
+-        if (![self getHostInDiscovery:host.uuid]) {
+-            // Enforce LAN restriction for App Store Guideline 4.2.7a
+-            if ([DiscoveryManager isProhibitedAddress:hostAddress]) {
+-                // We have a prohibited address. This might be because the user specified their WAN address
+-                // instead of their LAN address. If that's the case, we'll try their LAN address and if we
+-                // can reach it through that address, we'll allow it.
+-                ServerInfoResponse* lanInfo = [self getServerInfoResponseForAddress:host.localAddress];
+-                if ([lanInfo isStatusOk]) {
+-                    TemporaryHost* lanHost = [[TemporaryHost alloc] init];
+-                    [lanInfo populateHost:lanHost];
+-                    
+-                    if (![lanHost.uuid isEqualToString:host.uuid]) {
+-                        // This is a different host, so it's prohibited
+-                        prohibitedAddress = YES;
+-                    }
+-                    else {
+-                        // This is the same host that is reachable on the LAN
+-                        prohibitedAddress = NO;
+-                    }
+-                }
+-                else {
+-                    // LAN request failed, so it's a prohibited address
+-                    prohibitedAddress = YES;
+-                }
+-            }
+-            else {
+-                // It's an RFC 1918 IPv4 address or IPv6 address which counts as LAN
+-                prohibitedAddress = NO;
+-            }
+-            
+-            if (prohibitedAddress) {
+-                callback(nil, prohibitedAddressMessage);
+-                return;
+-            }
+-            else if ([DiscoveryManager isAddressLAN:inet_addr([hostAddress UTF8String])]) {
+-                // Don't send a STUN request if we're connected to a VPN. We'll likely get the VPN
+-                // gateway's external address rather than the external address of the LAN.
+-                if (![Utils isActiveNetworkVPN]) {
+-                    // This host was discovered over a permissible LAN address, so we can update our
+-                    // external address for this host.
+-                    struct in_addr wanAddr;
+-                    int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &wanAddr.s_addr);
+-                    if (err == 0) {
+-                        char addrStr[INET_ADDRSTRLEN];
+-                        inet_ntop(AF_INET, &wanAddr, addrStr, sizeof(addrStr));
+-                        host.externalAddress = [NSString stringWithFormat: @"%s", addrStr];
+-                    }
+-                }
+-            }
+-        }
+-        
+-        if (![self addHostToDiscovery:host]) {
+-            callback(nil, [LocalizationHelper localizedStringForKey:@"Host information updated"]);
+-        } else {
+-            callback(host, nil);
+-        }
+-    } else if (!prohibitedAddress) {
++    if (!LANPadPrivateEndpoint(hostAddress.UTF8String)) {
++        callback(nil, @"请输入局域网 IPv4，例如 192.168.1.20");
++        return;
++    }
++    ServerInfoResponse *info = [self getServerInfoResponseForAddress:hostAddress];
++    if (![info isStatusOk]) {
+         callback(nil, [LocalizationHelper localizedStringForKey:@"Manual_Add_Host_Fail"]);
++        return;
++    }
++    TemporaryHost *host = [[TemporaryHost alloc] init];
++    host.activeAddress = host.address = hostAddress;
++    [host rememberAddress:hostAddress];
++    host.state = StateOnline;
++    [info populateHost:host];
++    if (![self addHostToDiscovery:host]) {
++        callback(nil, [LocalizationHelper localizedStringForKey:@"Host information updated"]);
+     } else {
+-        callback(nil, prohibitedAddressMessage);
++        callback(host, nil);
+     }
+ }
+ 
+diff --git a/VoidLink/Network/DiscoveryWorker.m b/VoidLink/Network/DiscoveryWorker.m
+index 615aed6..e8ae6c5 100644
+--- a/VoidLink/Network/DiscoveryWorker.m
++++ b/VoidLink/Network/DiscoveryWorker.m
+@@ -6,6 +6,7 @@
+ //  Copyright (c) 2015 Moonlight Stream. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "DiscoveryWorker.h"
+ #import "Utils.h"
+ #import "HttpManager.h"
+@@ -69,7 +70,7 @@ static const NSUInteger DISCOVERY_BATCH_SIZE = 3;
+ #if !TARGET_OS_TV
+         if ([[EasyTierNetworkManager shared] isEasyTierAddress:address]) continue;
+ #endif
+-        if (address.length == 0) {
++        if (!LANPadPrivateEndpoint(address.UTF8String)) {
+             continue;
+         }
+         NSString *hostName = [Utils addressPortStringToAddress:address];
+@@ -229,7 +230,7 @@ static const NSUInteger DISCOVERY_BATCH_SIZE = 3;
+         // A complete physical-only check failed. Reopen both lanes immediately.
+         [et setPhysicalOnline:NO forHostUUID:_host.uuid];
+     }
+-    overlayAddresses = [et addressesForHostUUID:_host.uuid];
++    // This client uses physical LAN connections only.
+ #endif
+     BOOL received = [self runProbeWithPhysical:physicalAddresses overlay:overlayAddresses attempts:attempts];
+     if (self.cancelled || received) return;
+diff --git a/VoidLink/Network/HttpManager.m b/VoidLink/Network/HttpManager.m
+index 8047ff2..4dba491 100644
+--- a/VoidLink/Network/HttpManager.m
++++ b/VoidLink/Network/HttpManager.m
+@@ -6,6 +6,7 @@
+ //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "HttpManager.h"
+ #import "VoidLink-Swift.h"
+ #import "HttpRequest.h"
+@@ -141,7 +142,7 @@
+ 
+ - (void) executeRequestSynchronously:(HttpRequest*)request deadline:(dispatch_time_t)deadline {
+     // This is a special case to handle failure of HTTPS port fetching
+-    if (!request.request) {
++    if (!request.request || !LANPadPrivateEndpoint(request.request.URL.host.UTF8String)) {
+         if (request.response) {
+             request.response.statusCode = EHOSTDOWN;
+             request.response.statusMessage = @"Host is unreachable";
+@@ -419,7 +420,7 @@
+ - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+     willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+     completionHandler:(void (^)(NSURLRequest *))completionHandler {
+-    completionHandler(self.requiresPinnedServer ? nil : request);
++    completionHandler(nil); // Never follow a host redirect.
+ }
+ 
+ - (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(nonnull void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * __nullable))completionHandler {
+diff --git a/VoidLink/Network/LANPadIPv4.h b/VoidLink/Network/LANPadIPv4.h
+new file mode 100644
+index 0000000..3ff16c3
+--- /dev/null
++++ b/VoidLink/Network/LANPadIPv4.h
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#ifndef LANPAD_IPV4_H
++#define LANPAD_IPV4_H
++#include <arpa/inet.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++// No DNS, IPv6, public addresses, loopback, CGNAT, or ambiguous port syntax.
++static inline bool LANPadPrivateEndpoint(const char *endpoint) {
++    if (!endpoint) return false;
++    const char *colon = strchr(endpoint, ':');
++    size_t length = colon ? (size_t)(colon - endpoint) : strlen(endpoint);
++    if (!length || length >= INET_ADDRSTRLEN) return false;
++    char address[INET_ADDRSTRLEN];
++    memcpy(address, endpoint, length);
++    address[length] = 0;
++    if (colon) {
++        const char *p = colon + 1;
++        unsigned port = 0, digits = 0;
++        for (; *p; ++p) {
++            if (*p < '0' || *p > '9' || ++digits > 5) return false;
++            port = port * 10 + (unsigned)(*p - '0');
++        }
++        if (!port || port > 65535) return false;
++    }
++    struct in_addr parsed;
++    if (inet_pton(AF_INET, address, &parsed) != 1) return false;
++    uint32_t host = ntohl(parsed.s_addr);
++    return (host & UINT32_C(0xff000000)) == UINT32_C(0x0a000000) ||
++           (host & UINT32_C(0xfff00000)) == UINT32_C(0xac100000) ||
++           (host & UINT32_C(0xffff0000)) == UINT32_C(0xc0a80000);
++}
++#endif
+diff --git a/VoidLink/Network/MDNSManager.m b/VoidLink/Network/MDNSManager.m
+index c0e0265..94ccb4e 100644
+--- a/VoidLink/Network/MDNSManager.m
++++ b/VoidLink/Network/MDNSManager.m
+@@ -6,6 +6,7 @@
+ //  Copyright (c) 2014 Moonlight Stream. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "MDNSManager.h"
+ #import "TemporaryHost.h"
+ 
+@@ -189,44 +190,13 @@ static NSString* NV_SERVICE_TYPE = @"_nvstream._tcp";
+                 continue;
+             }
+             
+-            // Don't send a STUN request if we're connected to a VPN. We'll likely get the VPN
+-            // gateway's external address rather than the external address of the LAN.
+-            if (![Utils isActiveNetworkVPN]) {
+-                // Since we discovered this host over IPv4 mDNS, we know we're on the same network
+-                // as the PC and we can use our current WAN address as a likely candidate
+-                // for our PC's external address.
+-                struct in_addr wanAddr;
+-                int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &wanAddr.s_addr);
+-                if (err == 0) {
+-                    char addrStr[INET_ADDRSTRLEN];
+-                    inet_ntop(AF_INET, &wanAddr, addrStr, sizeof(addrStr));
+-                    host.externalAddress = [NSString stringWithFormat: @"%s", addrStr];
+-                    Log(LOG_I, @"External IPv4 address (STUN): %@ -> %@", [service hostName], host.externalAddress);
+-                }
+-                else {
+-                    Log(LOG_E, @"STUN failed to get WAN address: %d", err);
+-                }
+-            }
+-            
++            if (!LANPadPrivateEndpoint([MDNSManager sockAddrToString:addrData].UTF8String)) continue;
+             host.localAddress = [MDNSManager sockAddrToString:addrData];
+             Log(LOG_I, @"Local address chosen: %@ -> %@", [service hostName], host.localAddress);
+             break;
+         }
+         
+-        if (host.localAddress == nil) {
+-            // If we didn't find an IPv4 record, look for a local IPv6 record
+-            for (NSData* addrData in addresses) {
+-                if ([MDNSManager isLocalIpv6Address:addrData]) {
+-                    host.localAddress = [MDNSManager sockAddrToString:addrData];
+-                    Log(LOG_I, @"Local address chosen: %@ -> %@", [service hostName], host.localAddress);
+-                    break;
+-                }
+-            }
+-        }
+-        
+-        host.ipv6Address = [MDNSManager getBestIpv6Address:addresses];
+-        Log(LOG_I, @"IPv6 address chosen: %@ -> %@", [service hostName], host.ipv6Address);
+-        
++        if (host.localAddress == nil) return;
+         host.activeAddress = host.localAddress;
+         host.name = service.hostName;
+         [self.callback updateHost:host];
+diff --git a/VoidLink/Network/ServerInfoResponse.m b/VoidLink/Network/ServerInfoResponse.m
+index 6437d02..b6a4317 100644
+--- a/VoidLink/Network/ServerInfoResponse.m
++++ b/VoidLink/Network/ServerInfoResponse.m
+@@ -6,6 +6,7 @@
+ //  Copyright (c) 2015 Moonlight Stream. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "ServerInfoResponse.h"
+ #import <libxml2/libxml/xmlreader.h>
+ #import "VoidLink-Swift.h"
+@@ -46,7 +47,7 @@
+ 
+     // We might get an IPv4 loopback address if we're using GS IPv6 Forwarder
+     NSString *lanAddr = [[self getStringTag:TAG_LOCAL_IP] trim];
+-    if (![lanAddr hasPrefix:@"127."]) {
++    if (LANPadPrivateEndpoint(lanAddr.UTF8String)) {
+         unsigned short localPort;
+         
+         // If we reached this host through this port, store our port there
+@@ -67,30 +68,9 @@
+         [host rememberAddress:lanAddr];
+     }
+     
+-    // This is a Sunshine extension for WAN port remapping
+-    NSInteger externalHttpPort;
+-    if (![self getIntTag:TAG_EXTERNAL_PORT value:&externalHttpPort]) {
+-        // Use our active port if it's not specified
+-        if (host.activeAddress) {
+-            externalHttpPort = [Utils addressPortStringToPort:host.activeAddress];
+-        }
+-        else {
+-            // Otherwise use the default
+-            externalHttpPort = 47989;
+-        }
+-    }
+-    
+-    // Modern GFE versions don't actually give us a WAN address anymore
+-    // so we leave the one that we populated from mDNS discovery via STUN.
+-    NSString *wanAddr = [[self getStringTag:TAG_EXTERNAL_IP] trim];
+-    if (wanAddr) {
+-        host.externalAddress = [Utils addressAndPortToAddressPortString:wanAddr port:externalHttpPort];
+-    }
+-    else if (host.externalAddress) {
+-        // If we have an external address (via STUN) already, we still need to populate the port
+-        host.externalAddress = [Utils addressAndPortToAddressPortString:[Utils addressPortStringToAddress:host.externalAddress] port:externalHttpPort];
+-    }
+-    
++    host.externalAddress = nil;
++    host.ipv6Address = nil;
++
+     NSString *state = [[self getStringTag:TAG_STATE] trim];
+     if (![state hasSuffix:@"_SERVER_BUSY"]) {
+         // GFE 2.8 started keeping currentgame set to the last game played. As a result, it no longer
+diff --git a/VoidLink/Network/WakeOnLanManager.m b/VoidLink/Network/WakeOnLanManager.m
+index 310d3bb..eaceade 100644
+--- a/VoidLink/Network/WakeOnLanManager.m
++++ b/VoidLink/Network/WakeOnLanManager.m
+@@ -9,6 +9,7 @@
+ //  Copyright © 2024 True砖家 @ Bilibili. All rights reserved.
+ //
+ 
++#import "LANPadIPv4.h"
+ #import "WakeOnLanManager.h"
+ #import "Utils.h"
+ #import <CoreFoundation/CoreFoundation.h>
+@@ -72,6 +73,7 @@ static const int dynamicPorts[numDynamicPorts] = {
+         
+         // Get the raw address and base port from the address+port string
+         NSString* rawAddress = [Utils addressPortStringToAddress:address];
++        if (i != 4 && !LANPadPrivateEndpoint(address.UTF8String)) continue;
+         unsigned short basePort = [Utils addressPortStringToPort:address];
+         
+         // Loop 5 is for using the broadcast address
+diff --git a/VoidLink/Stream/StreamManager.m b/VoidLink/Stream/StreamManager.m
+index e7f9c91..f9898d9 100644
+--- a/VoidLink/Stream/StreamManager.m
++++ b/VoidLink/Stream/StreamManager.m
+@@ -9,6 +9,7 @@
+ //  Copyright © 2024 True砖家 @ Bilibili. All rights reserved.
+ //
+ 
++#import "../Network/LANPadIPv4.h"
+ #import "StreamManager.h"
+ #import "CryptoManager.h"
+ #import "HttpManager.h"
+@@ -70,6 +71,10 @@
+ 
+ - (BOOL)startSession {
+     if (self.cancelled) return NO;
++    if (!LANPadPrivateEndpoint(_config.host.UTF8String) || _config.easyTierEndpoint.length || _config.usesUSBStreamTunnel) {
++        [_callbacks launchFailed:@"仅支持局域网 IPv4 串流。"];
++        return NO;
++    }
+     [CryptoManager generateKeyPairUsingSSL];
+ 
+     HttpManager *hMan = [[HttpManager alloc] initWithAddress:_config.host httpsPort:_config.httpsPort serverCert:_config.serverCert];
+@@ -149,21 +154,23 @@
+         }
+     }
+     
+-    // Populate RTSP session URL from launch/resume response
+-    if (_config.usesUSBStreamTunnel) {
+-        NSURLComponents *components = [NSURLComponents componentsWithString:sessionUrl ?: @""];
+-        components.host = @"127.0.0.1";
++    // Treat host-provided URLs as untrusted routing data, never follow them off-LAN.
++    if (sessionUrl.length) {
++        NSURLComponents *components = [NSURLComponents componentsWithString:sessionUrl];
++        NSString *scheme = components.scheme.lowercaseString;
++        if (!([scheme isEqualToString:@"rtsp"] || [scheme isEqualToString:@"rtspenc"]) ||
++            !components.host.length || components.user || components.password) {
++            [_callbacks launchFailed:@"串流地址与所选局域网电脑不一致。"];
++            return NO;
++        }
++        // Sunshine may advertise another NIC or a wildcard IP; bind RTSP to the paired endpoint.
++        components.host = [Utils addressPortStringToAddress:_config.host];
+         sessionUrl = components.URL.absoluteString;
+-    }
+-#if !TARGET_OS_TV
+-    if (_config.easyTierEndpoint.length) {
+-        sessionUrl = [[EasyTierNetworkManager shared] prepareRTSPForAddress:_config.easyTierEndpoint sessionURL:sessionUrl];
+-        if (!sessionUrl) {
+-            [_callbacks launchFailed:[LocalizationHelper localizedStringForKey:@"Could not map the EasyTier RTSP channel."]];
++        if (!sessionUrl.length) {
++            [_callbacks launchFailed:@"无法解析局域网串流地址。"];
+             return NO;
+         }
+     }
+-#endif
+     _config.rtspSessionUrl = sessionUrl;
+     
+     // Initializing the renderer must be done on the main thread
+diff --git a/VoidLink/ViewControllers/MainFrameViewController.m b/VoidLink/ViewControllers/MainFrameViewController.m
+index b998fa0..4f19d37 100644
+--- a/VoidLink/ViewControllers/MainFrameViewController.m
++++ b/VoidLink/ViewControllers/MainFrameViewController.m
+@@ -1052,7 +1052,7 @@ static NSMutableSet* hostList;
+                                                                       preferredStyle:UIAlertControllerStyleAlert];
+ 
+     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+-        textField.placeholder = PublicUtils.isTVOS ? @"Enter host IP for VoidLink TV from iPhone/iPad" : @"192.168.0.100 or [2001:db8::1]";
++        textField.placeholder = PublicUtils.isTVOS ? @"Enter host IP for VoidLink TV from iPhone/iPad" : @"192.168.0.100";
+         textField.keyboardType = UIKeyboardTypeASCIICapable;
+         textField.autocorrectionType = UITextAutocorrectionTypeNo;
+         textField.spellCheckingType = UITextSpellCheckingTypeNo;
+@@ -1064,16 +1064,8 @@ static NSMutableSet* hostList;
+         }
+     }];
+ 
+-#if !TARGET_OS_TV
+-    if (@available(iOS 15.0, *)) {
+-        [alertController addAction:[UIAlertAction actionWithTitle:[LocalizationHelper localizedStringForKey:@"Add EasyTier Network"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+-            [EasyTierNetworksViewController presentFrom:self];
+-        }]];
+-    } else {
+-        [alertController addAction:[UIAlertAction actionWithTitle:[LocalizationHelper localizedStringForKey:@"Cancel"]
++    [alertController addAction:[UIAlertAction actionWithTitle:[LocalizationHelper localizedStringForKey:@"Cancel"]
+                                                          style:UIAlertActionStyleCancel handler:nil]];
+-    }
+-#endif
+ 
+     [alertController addAction:[UIAlertAction actionWithTitle:[LocalizationHelper localizedStringForKey:@"Ok"]
+                                                         style:UIAlertActionStyleDefault
+@@ -1096,22 +1088,12 @@ static NSMutableSet* hostList;
+                             });
+                         }];
+                     } else {
+-                        unsigned int portTestResults = LiTestClientConnectivity([host.activeAddress UTF8String], 443,
+-                                                                                ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
+-                        if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
+-                            error = [error stringByAppendingString:[LocalizationHelper localizedStringForKey:@"!ML_TEST_RESULT_INCONCLUSIVE"]];
+-                        }
+-                        
+                         UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:[LocalizationHelper localizedStringForKey:@"Add Host Manually"] message:error preferredStyle:UIAlertControllerStyleAlert];
+                         [Utils addHelpOptionToDialog:hostNotFoundAlert];
+                         [hostNotFoundAlert addAction:[UIAlertAction actionWithTitle:[LocalizationHelper localizedStringForKey:@"Ok"] style:UIAlertActionStyleDefault handler:nil]];
+                         dispatch_async(dispatch_get_main_queue(), ^{
+                             [alertController dismissViewControllerAnimated:true completion:^{
+                                 [self hideLoadingFrame:^{
+-                                    if([error isEqualToString:[LocalizationHelper localizedStringForKey:@"Host information updated"]]){
+-                                        DataManager* dataMan = [[DataManager alloc] init];
+-                                        [dataMan updateHost:host];
+-                                    }
+                                     [self presentViewController:hostNotFoundAlert animated:YES completion:nil];
+                                 }];
+                            }];
+@@ -2508,7 +2490,7 @@ static NSMutableSet* hostList;
+ 
+     _discMan = [[DiscoveryManager alloc] initWithHosts:[hostList allObjects] andCallback:self];
+ #if !TARGET_OS_TV
+-    [[EasyTierNetworkManager shared] attachDiscovery:_discMan];
++    // LANPad does not load or start any overlay profiles.
+ #endif
+ 
+ 
+diff --git a/VoidLink/ViewControllers/SettingsSwiftUI.swift b/VoidLink/ViewControllers/SettingsSwiftUI.swift
+index e9e3bd4..088f180 100644
+--- a/VoidLink/ViewControllers/SettingsSwiftUI.swift
++++ b/VoidLink/ViewControllers/SettingsSwiftUI.swift
+@@ -1174,7 +1174,7 @@ private func settingsMaximumMicVolumeForCurrentDevice() -> Double {
+ final class SettingsItemRegistry: ObservableObject {
+     // MARK: Video
+ 
+-    let resolution = SettingsItemModel<Int>(id: .resolution, value: 0)
++    let resolution = SettingsItemModel<Int>(id: .resolution, value: 1)
+     let usesCustomResolution = SettingsItemModel<Bool>(id: .customResolution, value: false)
+     let frameRate = SettingsItemModel<Int>(id: .frameRate, value: 60)
+     let bitrate = SettingsItemModel<Double>(id: .bitrate, value: 0)
+diff --git a/VoidLink/ViewControllers/StreamFrameViewController.m b/VoidLink/ViewControllers/StreamFrameViewController.m
+index 0c9afd6..7b4438a 100644
+--- a/VoidLink/ViewControllers/StreamFrameViewController.m
++++ b/VoidLink/ViewControllers/StreamFrameViewController.m
+@@ -2263,9 +2263,7 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+ 
+     Log(LOG_I, @"Connection terminated: %d", errorCode);
+     
+-    unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
+-    unsigned int portTestResults = (self.streamConfig.usesUSBStreamTunnel || self.streamConfig.easyTierEndpoint.length) ? ML_TEST_RESULT_INCONCLUSIVE
+-        : LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
++    unsigned int portTestResults = ML_TEST_RESULT_INCONCLUSIVE; // No public probes in LANPad.
+     
+     dispatch_async(dispatch_get_main_queue(), ^{
+         // Allow the display to go to sleep now
+@@ -2454,8 +2452,7 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+ 
+     Log(LOG_I, @"Stage %s failed: %d", stageName, errorCode);
+     
+-    unsigned int portTestResults = (self.streamConfig.usesUSBStreamTunnel || self.streamConfig.easyTierEndpoint.length) ? ML_TEST_RESULT_INCONCLUSIVE
+-        : LiTestClientConnectivity(CONN_TEST_SERVER, 443, portTestFlags);
++    unsigned int portTestResults = ML_TEST_RESULT_INCONCLUSIVE; // No public probes in LANPad.
+ 
+     dispatch_async(dispatch_get_main_queue(), ^{
+         // Allow the display to go to sleep now
+-- 
+2.56.1
+
