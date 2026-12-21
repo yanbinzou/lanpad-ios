@@ -6,6 +6,7 @@ on:
       - '.github/workflows/lanpad-macos.yml'
       - '000*-LANPad-*.patch'
       - 'LANPad-stream-error.patch'
+      - 'LANPad-default-input.patch'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +19,7 @@ jobs:
     timeout-minutes: 40
     env:
       UPSTREAM_SHA: af4df437642aa2df541565b90e3ed5847120cbfb
-      LANPAD_SHA: b075033ea5e81fd7d4fcfed8c1bd84b1b2e0c1b6
+      LANPAD_SHA: 3b44a7dea5655ba7ffd953b0aee713bf200f0d00
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,7 +40,7 @@ jobs:
           git -C src fetch --depth=1 origin "$UPSTREAM_SHA"
           git -C src switch --detach FETCH_HEAD
           test "$(git -C src rev-parse HEAD)" = "$UPSTREAM_SHA"
-          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch" "$PWD/0002-LANPad-canonical-ipv4.patch" "$PWD/LANPad-stream-error.patch"
+          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch" "$PWD/0002-LANPad-canonical-ipv4.patch" "$PWD/LANPad-stream-error.patch" "$PWD/LANPad-default-input.patch"
           test "$(git -C src rev-parse HEAD)" = "$LANPAD_SHA"
           git -C src submodule update --init --recursive
           git -C src submodule status --recursive
