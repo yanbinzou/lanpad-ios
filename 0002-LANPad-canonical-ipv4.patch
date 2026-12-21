@@ -1,0 +1,42 @@
+From b0817a5a31427b7fe292e510eb4320e2eaa1360a Mon Sep 17 00:00:00 2001
+From: LANPad Source <lanpad-source@invalid.example>
+Date: Mon, 21 Dec 2026 06:02:18 +0000
+Subject: [PATCH] Require canonical IPv4 spelling across Darwin and Linux
+
+---
+ LanPad/tests/test_endpoint.c  | 2 +-
+ VoidLink/Network/LANPadIPv4.h | 5 +++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/LanPad/tests/test_endpoint.c b/LanPad/tests/test_endpoint.c
+index b4951d4..e25c3c8 100644
+--- a/LanPad/tests/test_endpoint.c
++++ b/LanPad/tests/test_endpoint.c
+@@ -3,7 +3,7 @@
+ #include "../../VoidLink/Network/LANPadIPv4.h"
+ int main(void) {
+     const char *good[] = {"10.0.0.1", "10.8.9.1:47989", "172.16.0.1", "172.31.255.254", "192.168.1.20:65535", "192.168.4.1:1"};
+-    const char *bad[] = {NULL, "", "172.15.0.1", "172.32.0.1", "8.8.8.8", "127.0.0.1", "169.254.0.1", "100.64.1.10", "::1", "[::ffff:192.168.3.4]:47989", "sunshine.local", " 192.168.1.1", "192.168.1.1\n", "192.168.1.1:", "192.168.1.1:0", "192.168.1.1:65536", "192.168.1.1:123:456", "192.168.1.1:+9", "192.168.1.1:47989@evil.test", "192.168.1.1/evil", "192.168.001.020", "http://192.168.1.1", "192.168.1.1:9?q=x", "192.168.256.1", "192.168.01", "192.168.1.1:9999999999"};
++    const char *bad[] = {NULL, "", "172.15.0.1", "172.32.0.1", "8.8.8.8", "127.0.0.1", "169.254.0.1", "100.64.1.10", "::1", "[::ffff:192.168.3.4]:47989", "sunshine.local", " 192.168.1.1", "192.168.1.1\n", "192.168.1.1:", "192.168.1.1:0", "192.168.1.1:65536", "192.168.1.1:123:456", "192.168.1.1:+9", "192.168.1.1:47989@evil.test", "192.168.1.1/evil", "192.168.001.020", "192.168.1.020", "172.016.0.1", "010.0.0.1", "10.00.0.1:47989", "192.168.000.0", "http://192.168.1.1", "192.168.1.1:9?q=x", "192.168.256.1", "192.168.01", "192.168.1.1:9999999999"};
+     for (size_t i=0; i<sizeof(good)/sizeof(*good); ++i)
+         if (!LANPadPrivateEndpoint(good[i])) { fprintf(stderr, "rejected %s\n",good[i]); return EXIT_FAILURE; }
+     for (size_t i=0; i<sizeof(bad)/sizeof(*bad); ++i)
+diff --git a/VoidLink/Network/LANPadIPv4.h b/VoidLink/Network/LANPadIPv4.h
+index 3ff16c3..4640078 100644
+--- a/VoidLink/Network/LANPadIPv4.h
++++ b/VoidLink/Network/LANPadIPv4.h
+@@ -26,6 +26,11 @@ static inline bool LANPadPrivateEndpoint(const char *endpoint) {
+     }
+     struct in_addr parsed;
+     if (inet_pton(AF_INET, address, &parsed) != 1) return false;
++    // Some system parsers accept zero-padded octets. Require the canonical
++    // dotted-decimal spelling while continuing to use the platform parser.
++    char canonical[INET_ADDRSTRLEN];
++    if (!inet_ntop(AF_INET, &parsed, canonical, sizeof(canonical)) ||
++        strcmp(address, canonical) != 0) return false;
+     uint32_t host = ntohl(parsed.s_addr);
+     return (host & UINT32_C(0xff000000)) == UINT32_C(0x0a000000) ||
+            (host & UINT32_C(0xfff00000)) == UINT32_C(0xac100000) ||
+-- 
+2.56.1
+
