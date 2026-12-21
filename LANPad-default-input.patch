@@ -1,0 +1,204 @@
+From 3b44a7dea5655ba7ffd953b0aee713bf200f0d00 Mon Sep 17 00:00:00 2001
+From: LANPad Source <lanpad-source@invalid.example>
+Date: Mon, 21 Dec 2026 18:18:42 +0900
+Subject: [PATCH] Default LANPad to Sunshine touchpad and editable controls
+
+---
+ LanPad/check.sh                               | 10 +++-
+ VoidLink.xcodeproj/project.pbxproj            |  8 ++--
+ VoidLink/Database/DataManager.swift           | 23 +++++++++
+ .../Input/CustomOSC/OSCProfilesManager.swift  | 48 ++++++++++++++++---
+ 4 files changed, 77 insertions(+), 12 deletions(-)
+
+diff --git a/LanPad/check.sh b/LanPad/check.sh
+index 7b9de5c..3c1ff8b 100755
+--- a/LanPad/check.sh
++++ b/LanPad/check.sh
+@@ -25,5 +25,13 @@ assert "unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCod
+ assert stream.index("unsigned int portFlags =") < stream.index("LiStringifyPortFlags(portFlags,")
+ assert "attachDiscovery:_discMan" not in (p/"ViewControllers/MainFrameViewController.m").read_text()
+ assert not any(p.rglob("*.ipa"))
+-print("Static plist and LAN route wiring assertions passed")
++profiles = (p/"Input/CustomOSC/OSCProfilesManager.swift").read_text()
++assert "applyLANPadInputProfileOnce(profiles)" in profiles
++assert "current.name != \"Default\", current.name != Self.lanPadProfileName" in profiles
++assert "preset.touchMode = Int32(TouchMode.relative.rawValue)" in profiles
++settings = (p/"Database/DataManager.swift").read_text()
++assert settings.index("applyLANPadInputSettingsOnce(record)") < settings.index("TemporarySettings(from: record)")
++for default in ("TouchMode.relative", "TrackpadGestureMode.ctrlAndScroll", "OnScreenControlsLevel.custom"):
++    assert default + ".rawValue" in settings
++print("Static plist, LAN route and input default wiring assertions passed")
+ PY
+diff --git a/VoidLink.xcodeproj/project.pbxproj b/VoidLink.xcodeproj/project.pbxproj
+index c58b42a..4bbd499 100644
+--- a/VoidLink.xcodeproj/project.pbxproj
++++ b/VoidLink.xcodeproj/project.pbxproj
+@@ -2322,7 +2322,7 @@
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CODE_SIGN_IDENTITY = "Apple Development";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 1;
++				CURRENT_PROJECT_VERSION = 2;
+ 				DEVELOPMENT_TEAM = "";
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "VoidLink/Limelight-Prefix.pch";
+@@ -2373,7 +2373,7 @@
+ 					"$(PROJECT_DIR)/libs/SDL2/lib/iOS-Sim",
+ 					"$(PROJECT_DIR)/libs/FFmpeg/lib/iOS-Sim",
+ 				);
+-				MARKETING_VERSION = 0.0.1;
++				MARKETING_VERSION = 0.0.2;
+ 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS/libopus.a";
+ 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS-Sim/libopus.a";
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.yanbinzou.lanpad;
+@@ -2399,7 +2399,7 @@
+ 				CLANG_ENABLE_MODULES = YES;
+ 				CODE_SIGN_IDENTITY = "Apple Development";
+ 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Development";
+-				CURRENT_PROJECT_VERSION = 1;
++				CURRENT_PROJECT_VERSION = 2;
+ 				DEVELOPMENT_TEAM = "";
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "VoidLink/Limelight-Prefix.pch";
+@@ -2446,7 +2446,7 @@
+ 					"$(PROJECT_DIR)/libs/SDL2/lib/iOS-Sim",
+ 					"$(PROJECT_DIR)/libs/FFmpeg/lib/iOS-Sim",
+ 				);
+-				MARKETING_VERSION = 0.0.1;
++				MARKETING_VERSION = 0.0.2;
+ 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS/libopus.a";
+ 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/libs/opus/lib/iOS-Sim/libopus.a";
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.yanbinzou.lanpad;
+diff --git a/VoidLink/Database/DataManager.swift b/VoidLink/Database/DataManager.swift
+index 246fb86..ccfad00 100644
+--- a/VoidLink/Database/DataManager.swift
++++ b/VoidLink/Database/DataManager.swift
+@@ -350,11 +350,34 @@ final class DataManager: NSObject {
+         var settings: TemporarySettings?
+         managedObjectContext.performAndWait {
+             let record = retrieveSettings()!
++            applyLANPadInputSettingsOnce(record)
+             settings = TemporarySettings(from: record)
+         }
+         return settings
+     }
+ 
++    private func applyLANPadInputSettingsOnce(_ record: Settings) {
++        let defaults = UserDefaults.standard
++        let migrationKey = "LANPadInputSettingsV2"
++        guard !PublicUtils.isTVOS, !defaults.bool(forKey: migrationKey) else { return }
++
++        record.touchMode = NSNumber(value: TouchMode.relative.rawValue)
++        record.trackpadGestureMode = NSNumber(value: TrackpadGestureMode.ctrlAndScroll.rawValue)
++        record.onscreenControls = NSNumber(value: OnScreenControlsLevel.custom.rawValue)
++        if (record.mousePointerVelocityFactor?.doubleValue ?? 0) <= 0 {
++            record.mousePointerVelocityFactor = NSNumber(value: 1.0)
++        }
++        do {
++            try managedObjectContext.save()
++            appDelegate.saveContextSynchronously()
++            if managedObjectContext.parent?.hasChanges == false {
++                defaults.set(true, forKey: migrationKey)
++            }
++        } catch {
++            NSLog("LANPad input defaults could not be saved: %@", String(describing: error))
++        }
++    }
++
+     // Callers edit this managed object on its main queue, then call saveData().
+     func retrieveSettings() -> Settings! {
+         let records: [Settings] = fetchRecords("Settings")
+diff --git a/VoidLink/Input/CustomOSC/OSCProfilesManager.swift b/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
+index 52744a8..175d1d2 100644
+--- a/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
++++ b/VoidLink/Input/CustomOSC/OSCProfilesManager.swift
+@@ -376,6 +376,8 @@ class OSCProfilesManager: NSObject {
+     }
+ 
+     private static let lanPadProfileKey = "LANPadSeededLayoutV1"
++    private static let lanPadInputProfileKey = "LANPadInputProfileV2"
++    private static let lanPadProfileName = "LANPad · 13 键"
+     private static let lanPadRows: [(String, String, CGFloat, CGFloat, CGFloat, UInt8, UInt8, CGFloat, Bool)] = [
+         // BEGIN GENERATED LANPAD PRESET
+         ("WASDPAD", "方向轮盘", 0.20424, 0.72329, 1166.667, 4, 2, 0.500, true),
+@@ -398,13 +400,14 @@ class OSCProfilesManager: NSObject {
+     private func seedLANPadProfile(in profiles: NSMutableArray, select: Bool) -> Int? {
+         let defaults = UserDefaults.standard
+         guard !PublicUtils.isTVOS, !defaults.bool(forKey: Self.lanPadProfileKey) else { return nil }
+-        let name = "LANPad · 13 键"
++        let name = Self.lanPadProfileName
+         if profiles.compactMap({ $0 as? OSCProfile }).contains(where: { $0.name == name }) {
+             defaults.set(true, forKey: Self.lanPadProfileKey)
+             return nil
+         }
+-        guard let original = profiles.firstObject as? OSCProfile,
+-              let profile = original.mutableCopy() as? OSCProfile else { return nil }
++        let original = profiles.firstObject as? OSCProfile
++        let profile = (original?.mutableCopy() as? OSCProfile)
++            ?? OSCProfile(name: name, buttonStates: NSMutableArray(), isSelected: select)
+         let widgets = NSMutableArray()
+         do {
+             for (offset, row) in Self.lanPadRows.enumerated() {
+@@ -447,6 +450,9 @@ class OSCProfilesManager: NSObject {
+         profile.unfoldedExclusiveFolderSequence = -1
+         profile.postExclusiveUnfoldedSequences = []
+         profile.touchMode = Int32(TouchMode.relative.rawValue)
++        profile.pointerVelocityModeDivider = 0.5
++        profile.touchPointerVelocityFactor = 1.0
++        if original == nil { profile.streamViewScale = 1.0 }
+         profile.buttonStatesEncoded = widgets
+         profile.isSelected = select
+         if select {
+@@ -461,6 +467,35 @@ class OSCProfilesManager: NSObject {
+         return select ? index : nil
+     }
+ 
++    // Upgrade only the stock selection. Named custom profiles and all widget positions
++    // are kept intact. After one successful migration, normal profile editing applies.
++    private func applyLANPadInputProfileOnce(_ profiles: NSMutableArray) {
++        let defaults = UserDefaults.standard
++        guard !PublicUtils.isTVOS, !defaults.bool(forKey: Self.lanPadInputProfileKey),
++              let preset = profiles.compactMap({ $0 as? OSCProfile }).first(where: {
++                  $0.name == Self.lanPadProfileName
++              }) else { return }
++
++        let current = profiles.compactMap { $0 as? OSCProfile }.first(where: { $0.isSelected })
++        if let current, current.name != "Default", current.name != Self.lanPadProfileName {
++            defaults.set(true, forKey: Self.lanPadInputProfileKey)
++            return
++        }
++
++        preset.touchMode = Int32(TouchMode.relative.rawValue)
++        if !preset.touchPointerVelocityFactor.isFinite || preset.touchPointerVelocityFactor <= 0 {
++            preset.touchPointerVelocityFactor = 1.0
++        }
++        for case let profile as OSCProfile in profiles {
++            profile.isSelected = profile === preset
++        }
++        persistProfiles(profiles)
++        let stored = getAllProfiles().compactMap { $0 as? OSCProfile }.first(where: { $0.isSelected })
++        if stored?.name == preset.name, stored?.touchMode == Int32(TouchMode.relative.rawValue) {
++            defaults.set(true, forKey: Self.lanPadInputProfileKey)
++        }
++    }
++
+     func getSelectedProfile() -> OSCProfile {
+         var profiles = getAllProfiles()
+         let defaults = UserDefaults.standard
+@@ -483,10 +518,9 @@ class OSCProfilesManager: NSObject {
+         }
+ 
+         
+-        if let index = seedLANPadProfile(in: profiles, select: currentProfileCount == 0) {
+-            selectedIndex = UInt32(index)
+-        }
+-        if Int(selectedIndex) < profiles.count, let selected = profiles[Int(selectedIndex)] as? OSCProfile {
++        _ = seedLANPadProfile(in: profiles, select: currentProfileCount == 0)
++        applyLANPadInputProfileOnce(profiles)
++        if let selected = profiles.compactMap({ $0 as? OSCProfile }).last(where: { $0.isSelected }) {
+             return selected
+         }
+         return (profiles.firstObject as? OSCProfile) ?? OSCProfile(name: "Default", buttonStates: NSMutableArray(), isSelected: true)
+-- 
+2.56.1
+
