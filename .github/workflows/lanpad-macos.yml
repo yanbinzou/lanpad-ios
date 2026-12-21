@@ -21,13 +21,15 @@ jobs:
       matrix:
         variant: [upstream, lanpad]
     env:
-      LANPAD_OUTPUT_DIR: ${{ runner.temp }}/lanpad-output
       UPSTREAM_SHA: af4df437642aa2df541565b90e3ed5847120cbfb
       LANPAD_SHA: 31fdaae16a32a970e4bd014eac25ec37950a70ec
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set log directory
+        shell: bash
+        run: echo "LANPAD_OUTPUT_DIR=$RUNNER_TEMP/lanpad-output" >> "$GITHUB_ENV"
       - name: Reconstruct pinned source
         shell: bash
         run: |
