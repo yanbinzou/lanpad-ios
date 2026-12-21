@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/lanpad-macos.yml'
-      - '0001-LANPad-source.patch'
+      - '000*-LANPad-*.patch'
   workflow_dispatch:
 
 permissions:
@@ -12,17 +12,12 @@ permissions:
 
 jobs:
   compile:
-    name: Compile ${{ matrix.variant }}
+    name: Compile LANPad
     runs-on: macos-26
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        variant: [upstream, lanpad]
     env:
       UPSTREAM_SHA: af4df437642aa2df541565b90e3ed5847120cbfb
-      LANPAD_SHA: 31fdaae16a32a970e4bd014eac25ec37950a70ec
+      LANPAD_SHA: b0817a5a31427b7fe292e510eb4320e2eaa1360a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,29 +38,43 @@ jobs:
           git -C src fetch --depth=1 origin "$UPSTREAM_SHA"
           git -C src switch --detach FETCH_HEAD
           test "$(git -C src rev-parse HEAD)" = "$UPSTREAM_SHA"
-          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch"
+          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch" "$PWD/0002-LANPad-canonical-ipv4.patch"
           test "$(git -C src rev-parse HEAD)" = "$LANPAD_SHA"
-          cp src/LanPad/build-macos.sh "$RUNNER_TEMP/build-macos.sh"
-          if [[ "$VARIANT" == upstream ]]; then
-            git -C src switch --detach "$UPSTREAM_SHA"
-            mkdir -p src/LanPad
-            cp "$RUNNER_TEMP/build-macos.sh" src/LanPad/build-macos.sh
-          fi
           git -C src submodule update --init --recursive
           git -C src submodule status --recursive
-        env:
-          VARIANT: ${{ matrix.variant }}
       - name: Run LANPad source checks
-        if: matrix.variant == 'lanpad'
         shell: bash
         run: |
           set -euo pipefail
           bash src/LanPad/check.sh 2>&1 | tee "$LANPAD_OUTPUT_DIR/tests.log"
       - name: Compile for iPhoneOS
         run: bash src/LanPad/build-macos.sh compile
+      - name: Package successful unsigned build
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$LANPAD_OUTPUT_DIR/VoidLink.xcarchive/Products/Applications/VoidLink.app"
+          test -x "$app/VoidLink"
+          xcrun lipo -verify_arch arm64 "$app/VoidLink"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.yanbinzou.lanpad
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist" | tee "$LANPAD_OUTPUT_DIR/minimum-os.log"
+          staging="$(mktemp -d)"
+          trap 'rm -rf "$staging"' EXIT
+          mkdir -p "$staging/Payload"
+          ditto "$app" "$staging/Payload/VoidLink.app"
+          (cd "$staging" && zip -qr "$LANPAD_OUTPUT_DIR/LANPad-arm64-unsigned.ipa" Payload)
+          unzip -tq "$LANPAD_OUTPUT_DIR/LANPad-arm64-unsigned.ipa"
+          (cd "$LANPAD_OUTPUT_DIR" && shasum -a 256 LANPad-arm64-unsigned.ipa > LANPad-arm64-unsigned.ipa.sha256)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-build-logs-${{ matrix.variant }}
+          name: ios-build-logs-lanpad
           path: ${{ runner.temp }}/lanpad-output/*.log
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LANPad-arm64-unsigned
+          path: |
+            ${{ runner.temp }}/lanpad-output/LANPad-arm64-unsigned.ipa
+            ${{ runner.temp }}/lanpad-output/LANPad-arm64-unsigned.ipa.sha256
+          if-no-files-found: error
