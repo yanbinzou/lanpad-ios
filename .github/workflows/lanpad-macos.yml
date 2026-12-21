@@ -1,0 +1,69 @@
+name: LANPad iPhoneOS compile check
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/lanpad-macos.yml'
+      - '0001-LANPad-source.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.variant }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: [upstream, lanpad]
+    env:
+      LANPAD_OUTPUT_DIR: ${{ runner.temp }}/lanpad-output
+      UPSTREAM_SHA: af4df437642aa2df541565b90e3ed5847120cbfb
+      LANPAD_SHA: 31fdaae16a32a970e4bd014eac25ec37950a70ec
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reconstruct pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$LANPAD_OUTPUT_DIR"
+          exec > >(tee "$LANPAD_OUTPUT_DIR/source.log") 2>&1
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          git init src
+          git -C src remote add origin https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm.git
+          git -C src fetch --depth=1 origin "$UPSTREAM_SHA"
+          git -C src switch --detach FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$UPSTREAM_SHA"
+          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch"
+          test "$(git -C src rev-parse HEAD)" = "$LANPAD_SHA"
+          cp src/LanPad/build-macos.sh "$RUNNER_TEMP/build-macos.sh"
+          if [[ "$VARIANT" == upstream ]]; then
+            git -C src switch --detach "$UPSTREAM_SHA"
+            mkdir -p src/LanPad
+            cp "$RUNNER_TEMP/build-macos.sh" src/LanPad/build-macos.sh
+          fi
+          git -C src submodule update --init --recursive
+          git -C src submodule status --recursive
+        env:
+          VARIANT: ${{ matrix.variant }}
+      - name: Run LANPad source checks
+        if: matrix.variant == 'lanpad'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash src/LanPad/check.sh 2>&1 | tee "$LANPAD_OUTPUT_DIR/tests.log"
+      - name: Compile for iPhoneOS
+        run: bash src/LanPad/build-macos.sh compile
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-build-logs-${{ matrix.variant }}
+          path: ${{ runner.temp }}/lanpad-output/*.log
+          if-no-files-found: warn
