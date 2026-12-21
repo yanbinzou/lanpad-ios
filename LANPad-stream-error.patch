@@ -1,0 +1,42 @@
+From b075033ea5e81fd7d4fcfed8c1bd84b1b2e0c1b6 Mon Sep 17 00:00:00 2001
+From: LANPad Source <lanpad-source@invalid.example>
+Date: Mon, 21 Dec 2026 15:24:21 +0900
+Subject: [PATCH] Restore local port hints without re-enabling public probes
+
+---
+ LanPad/check.sh                                      | 5 ++++-
+ VoidLink/ViewControllers/StreamFrameViewController.m | 2 ++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/LanPad/check.sh b/LanPad/check.sh
+index 037d236..7b9de5c 100755
+--- a/LanPad/check.sh
++++ b/LanPad/check.sh
+@@ -19,7 +19,10 @@ assert app.get("NSLocalNetworkUsageDescription")
+ assert "_nvstream._tcp" in str(app["NSBonjourServices"])
+ for f in ("DiscoveryManager.m","MDNSManager.m"):
+     assert "LiFindExternalAddressIP4(" not in (p/"Network"/f).read_text()
+-assert "LiTestClientConnectivity(" not in (p/"ViewControllers/StreamFrameViewController.m").read_text()
++stream = (p/"ViewControllers/StreamFrameViewController.m").read_text()
++assert "LiTestClientConnectivity(" not in stream
++assert "unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);" in stream
++assert stream.index("unsigned int portFlags =") < stream.index("LiStringifyPortFlags(portFlags,")
+ assert "attachDiscovery:_discMan" not in (p/"ViewControllers/MainFrameViewController.m").read_text()
+ assert not any(p.rglob("*.ipa"))
+ print("Static plist and LAN route wiring assertions passed")
+diff --git a/VoidLink/ViewControllers/StreamFrameViewController.m b/VoidLink/ViewControllers/StreamFrameViewController.m
+index 7b4438a..d798e19 100644
+--- a/VoidLink/ViewControllers/StreamFrameViewController.m
++++ b/VoidLink/ViewControllers/StreamFrameViewController.m
+@@ -2263,6 +2263,8 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+ 
+     Log(LOG_I, @"Connection terminated: %d", errorCode);
+     
++    // Derive diagnostic port hints locally; do not probe any external server.
++    unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
+     unsigned int portTestResults = ML_TEST_RESULT_INCONCLUSIVE; // No public probes in LANPad.
+     
+     dispatch_async(dispatch_get_main_queue(), ^{
+-- 
+2.56.1
+
