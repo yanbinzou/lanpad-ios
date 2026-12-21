@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/lanpad-macos.yml'
       - '000*-LANPad-*.patch'
+      - 'LANPad-stream-error.patch'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ jobs:
     timeout-minutes: 40
     env:
       UPSTREAM_SHA: af4df437642aa2df541565b90e3ed5847120cbfb
-      LANPAD_SHA: b0817a5a31427b7fe292e510eb4320e2eaa1360a
+      LANPAD_SHA: b075033ea5e81fd7d4fcfed8c1bd84b1b2e0c1b6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +39,7 @@ jobs:
           git -C src fetch --depth=1 origin "$UPSTREAM_SHA"
           git -C src switch --detach FETCH_HEAD
           test "$(git -C src rev-parse HEAD)" = "$UPSTREAM_SHA"
-          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch" "$PWD/0002-LANPad-canonical-ipv4.patch"
+          git -C src -c user.name='LANPad Source' -c user.email='lanpad-source@invalid.example' -c commit.gpgsign=false am --committer-date-is-author-date "$PWD/0001-LANPad-source.patch" "$PWD/0002-LANPad-canonical-ipv4.patch" "$PWD/LANPad-stream-error.patch"
           test "$(git -C src rev-parse HEAD)" = "$LANPAD_SHA"
           git -C src submodule update --init --recursive
           git -C src submodule status --recursive
@@ -58,6 +59,7 @@ jobs:
           xcrun lipo -verify_arch arm64 "$app/VoidLink"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = com.yanbinzou.lanpad
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist" | tee "$LANPAD_OUTPUT_DIR/minimum-os.log"
+          python3 -c 'import sys; v=tuple(map(int,sys.argv[1].split("."))); assert (v+(0,0))[:3] <= (15,6,0), f"Minimum OS exceeds target iPadOS 15.6: {v}"' "$(cat "$LANPAD_OUTPUT_DIR/minimum-os.log")"
           staging="$(mktemp -d)"
           trap 'rm -rf "$staging"' EXIT
           mkdir -p "$staging/Payload"
